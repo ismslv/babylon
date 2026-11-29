@@ -162,11 +162,35 @@ case 'strings':
 
     $editable = in_array($code, langsOf($db, $uid));
     if ($code == $config['base_language']) {
-        $rows = $db->query(
-            'SELECT id, skey `key`, "" english, version,
-                    english translation, 0 fuzzy, comment
-            FROM strings'
-        )->fetchAll(PDO::FETCH_ASSOC);
+        $st = $db->prepare(
+            'SELECT
+                s.id,
+                s.skey `key`,
+                "" english,
+                s.version,
+                s.comment,
+                s.english translation,
+
+                CASE
+                    WHEN COUNT(t.id) = 0 THEN 0
+                    WHEN SUM(t.fuzzy) = 0 THEN 0
+                    WHEN SUM(t.fuzzy) = COUNT(t.id) THEN 1
+                    ELSE 2
+                END fuzzy
+
+            FROM strings s
+            LEFT JOIN translations t
+                ON t.string_id = s.id
+                AND t.language_id != ?
+                AND t.value IS NOT NULL
+                AND t.value != ""
+
+            GROUP BY s.id
+            ORDER BY s.id'
+        );
+
+        $st->execute([$lid]);
+        $rows = $st->fetchAll(PDO::FETCH_ASSOC);
 
     } else {
         $rows = $db->query(
@@ -186,25 +210,73 @@ case 'strings':
     break;
 
 case 'save_translation':
-    $in = json_decode(file_get_contents('php://input'),true);
+    $in = json_decode(file_get_contents('php://input'), true);
     $sid = intval($in['string_id'] ?? 0);
     $val = $in['value'] ?? '';
     $code = strtolower($in['lang'] ?? '');
+
     $st = $db->prepare('SELECT id FROM languages WHERE code=?');
     $st->execute([$code]);
     $lid = $st->fetchColumn();
+
     if (!$lid || !in_array($code, langsOf($db, $uid))) {
-        echo json_encode(['error'=>'not allowed']); exit;
+        echo json_encode(['error'=>'not allowed']);
+        exit;
     }
+
+    $result = ['success' => true];
+
     if ($code == $config['base_language']) {
-        $db->prepare('UPDATE strings SET english=? WHERE id=?')->execute([$val,$sid]);
-        $db->prepare('UPDATE translations SET fuzzy=1 WHERE string_id=?')->execute([$sid]);
+
+        // Update only if the source text actually changed.
+        $st = $db->prepare(
+            'UPDATE strings SET english=?
+             WHERE id=? AND english IS NOT ?'
+        );
+        $st->execute([$val, $sid, $val]);
+
+        $changed = $st->rowCount() > 0;
+
+        if ($changed && ($config['auto_fuzzy'] ?? true)) {
+            $db->prepare(
+                'UPDATE translations SET fuzzy=1
+                 WHERE string_id=?
+                 AND language_id != ?
+                 AND value IS NOT NULL
+                 AND value != ""'
+            )->execute([$sid, $lid]);
+        }
+
+        // Return the current aggregate fuzzy state.
+        $st = $db->prepare(
+            'SELECT CASE
+                WHEN COUNT(*) = 0 THEN 0
+                WHEN SUM(fuzzy) = 0 THEN 0
+                WHEN SUM(fuzzy) = COUNT(*) THEN 1
+                ELSE 2
+             END
+             FROM translations
+             WHERE string_id=?
+             AND language_id != ?
+             AND value IS NOT NULL
+             AND value != ""'
+        );
+
+        $st->execute([$sid, $lid]);
+        $result['fuzzy'] = (int)$st->fetchColumn();
+
     } else {
-        $db->prepare('INSERT INTO translations(string_id,language_id,value) VALUES(?,?,?) 
-                     ON CONFLICT(string_id,language_id) DO UPDATE SET value=excluded.value')
-            ->execute([$sid,$lid,$val]);
+
+        $db->prepare(
+            'INSERT INTO translations(string_id,language_id,value)
+             VALUES(?,?,?)
+             ON CONFLICT(string_id,language_id)
+             DO UPDATE SET value=excluded.value'
+        )->execute([$sid, $lid, $val]);
+
     }
-    echo json_encode(['success'=>true]);
+
+    echo json_encode($result);
     break;
 
 case 'mark_fuzzy':
@@ -218,6 +290,35 @@ case 'mark_fuzzy':
     if (!$lid || !in_array($code, langsOf($db, $uid))) {
         echo json_encode(['error'=>'not allowed']); exit;
     }
+
+    // Base language controls fuzzy status of all translations.
+    if ($code === $config['base_language']) {
+
+        if ($role !== 'admin') {
+            http_response_code(403);
+            echo json_encode(['error' => 'admin access required']);
+            break;
+        }
+
+        $st = $db->prepare(
+            'UPDATE translations
+            SET fuzzy=?
+            WHERE string_id=?
+            AND language_id != ?
+            AND value IS NOT NULL
+            AND value != ""'
+        );
+
+        $st->execute([$fuzzy ? 1 : 0, $sid, $lid]);
+
+        echo json_encode([
+            'success' => true,
+            'affected' => $st->rowCount()
+        ]);
+
+        break;
+    }
+
     $db->prepare('UPDATE translations SET fuzzy=? WHERE string_id=? AND language_id=?')
        ->execute([$fuzzy,$sid,$lid]);
     echo json_encode(['success'=>1]); break;

@@ -108,27 +108,59 @@ async function loadStrings() {
             inp.addEventListener('input', function () {
                 autoResize(this);
             });
-            inp.addEventListener('change', async e => {
+
+            inp.addEventListener('change', async () => {
                 const sid = +inp.dataset.id;
                 const val = inp.value;
+                const lang = inp.dataset.lang;
                 const savingEl = document.getElementById('saving');
+
                 savingEl.style.display = 'inline';
-
                 inp.classList.add('saving');
-                const res = await jpost('api.php?action=save_translation', {
-                    string_id: sid, value: val, lang: activeLang
-                });
 
-                inp.classList.remove('saving');
-                savingEl.style.display = 'none';
-                if (res.success) {
-                    inp.classList.remove('untranslated');
-                    inp.classList.add('translated');
-                    let tr = updateUntranslatedCount();
-                    updateLanguageCounter(activeLang, tr);
+                try {
+                    const res = await jpost(
+                        'api.php?action=save_translation',
+                        {
+                            string_id: sid,
+                            value: val,
+                            lang: lang
+                        }
+                    );
+
+                    if (!res.success) {
+                        throw new Error(
+                            res.error || 'Cannot save translation'
+                        );
+                    }
+
+                    // Update translated/untranslated state.
+                    inp.classList.toggle('untranslated', val === '');
+                    inp.classList.toggle('translated', val !== '');
+
+                    // Update aggregate fuzzy state for base language.
+                    if (res.fuzzy !== undefined) {
+                        const check = inp.closest('.string')
+                            .querySelector('.fuzzy-box');
+
+                        check?.setFuzzyState?.(Number(res.fuzzy));
+                    }
+
+                    if (lang === activeLang && inp.isConnected) {
+                        let tr = updateUntranslatedCount();
+                        updateLanguageCounter(lang, tr);
+                    }
+
+                } catch (err) {
+                    alert(err.message);
+
+                } finally {
+                    inp.classList.remove('saving');
+                    savingEl.style.display = 'none';
                 }
             });
         }
+
         autoResize(inp);
     });
     box.querySelectorAll('.comment-inp').forEach(inp => {
@@ -172,21 +204,56 @@ async function loadStrings() {
         const check = row.querySelector('.fuzzy-box');
         const sid = +input.dataset.id;
 
-        if (check && resp.rows) {
-            const match = resp.rows.find(x => x.id === sid);
-            if (match && +match.fuzzy) {
-                check.checked = true;
-                input.classList.add('fuzzy');
-            }
+        if (!check) return;
+
+        const match = resp.rows.find(x => +x.id === sid);
+        let state = Number(match?.fuzzy || 0);
+
+        function setFuzzyState(value) {
+            state = value;
+
+            check.checked = state === 1;
+            check.indeterminate = state === 2;
+
+            input.classList.toggle('fuzzy', state !== 0);
         }
 
-        check?.addEventListener('change', async () => {
+        setFuzzyState(state);
+        check.setFuzzyState = setFuzzyState;
+
+        check.disabled = isBase ? !resp.can_comment : !editOK;
+
+        check.addEventListener('change', async () => {
             const fuzzy = check.checked ? 1 : 0;
-            const res = await jpost('api.php?action=mark_fuzzy', {
-                string_id: sid, lang: activeLang, fuzzy
-            });
-            input.classList.toggle('fuzzy', fuzzy === 1);
-            updateUntranslatedCount();
+            const previousState = state;
+
+            check.disabled = true;
+
+            try {
+                const res = await jpost('api.php?action=mark_fuzzy', {
+                    string_id: sid,
+                    lang: input.dataset.lang,
+                    fuzzy
+                });
+
+                if (!res.success) {
+                    throw new Error(res.error || 'Cannot update fuzzy');
+                }
+
+                if (isBase) {
+                    setFuzzyState(res.affected > 0 ? fuzzy : 0);
+                } else {
+                    setFuzzyState(fuzzy);
+                }
+
+            } catch (err) {
+                setFuzzyState(previousState);
+                alert(err.message);
+
+            } finally {
+                check.disabled = isBase ? !resp.can_comment : !editOK;
+                updateUntranslatedCount();
+            }
         });
     });
     updateUntranslatedCount();
@@ -205,6 +272,7 @@ async function loadStrings() {
         else inp.classList.remove('active');
     })
     filterByKey();
+    filterByString();
 }
 document.addEventListener('DOMContentLoaded', () => {
     getConfig();
@@ -360,6 +428,28 @@ function filterByKey() {
     fuIdx = -1;
 }
 
+function filterByString() {
+    const query = document.getElementById('stringSearch')
+        .value.trim().toLowerCase();
+
+    document.querySelectorAll('#stringsList .string').forEach(row => {
+        const translated = row.querySelector('.string-inp').textContent.toLowerCase();
+        const original = row.querySelector('.string-en')?.textContent?.toLowerCase() ?? "";
+
+        const visible = translated.includes(query) || original.includes(query);
+
+        row.style.display = visible ? '' : 'none';
+
+        if (visible) {
+            row.querySelectorAll('.string-inp, .comment-inp')
+                .forEach(autoResize);
+        }
+    });
+
+    unIdx = -1;
+    fuIdx = -1;
+}
+
 const newStringBtn = document.getElementById('newString');
 
 if (newStringBtn) {
@@ -417,6 +507,7 @@ if (newStringBtn) {
 
                 // Reset search and version filters.
                 document.getElementById('keySearch').value = '';
+                document.getElementById('stringSearch').value = '';
                 document.getElementById('verFilter').value = '1.0';
 
                 // Refresh language progress and string list.

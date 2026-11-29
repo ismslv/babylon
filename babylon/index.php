@@ -25,7 +25,7 @@ function is_admin()    { return ($_SESSION['role'] ?? '')==='admin'; }
     <title>Babylon</title>
     <link rel="preload" href="fonts/pixelcode.woff" as="font" type="font/woff" crossOrigin="anonymous">
     <link rel="preload" href="fonts/zpix.woff2" as="font" type="font/woff2" crossOrigin="anonymous">
-    <link rel="stylesheet" href="style/style.css?1">
+    <link rel="stylesheet" href="style/style.css?3">
 </head>
 <body id="body_public">
     <div class="logo">
@@ -62,9 +62,15 @@ function is_admin()    { return ($_SESSION['role'] ?? '')==='admin'; }
         </div>
         <div class="float_tool">
             <input type="search" id="keySearch"
-                placeholder="search by key..."
+                placeholder="by key"
                 autocomplete="off"
                 oninput="filterByKey()">
+        </div>
+        <div class="float_tool">
+            <input type="search" id="stringSearch"
+                placeholder="by content"
+                autocomplete="off"
+                oninput="filterByString()">
         </div>
         <?php if (is_admin()): ?>
         <div class="float_tool">
@@ -138,7 +144,7 @@ function is_admin()    { return ($_SESSION['role'] ?? '')==='admin'; }
     </dialog>
     <?php endif; ?>
 
-    <script src="scripts/script.js?1"></script>
+    <script src="scripts/script.js?4"></script>
     <script src="scripts/files.js?1"></script>
     <script>const current_user = "<?=htmlspecialchars($_SESSION['user'])?>";</script>
 </body>

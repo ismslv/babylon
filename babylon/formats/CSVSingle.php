@@ -164,7 +164,10 @@ class CSVSingle implements FormatInterface {
                         // only if the source value actually changed.
                         if ($existing['english'] !== $val) {
                             $stUpdate->execute([$val, $sid]);
-                            $stFuzzy->execute([$sid]);
+
+                            if ($config['auto_fuzzy'] ?? true) {
+                                $stFuzzy->execute([$sid]);
+                            }
                         }
 
                         if ($ver !== null) {
