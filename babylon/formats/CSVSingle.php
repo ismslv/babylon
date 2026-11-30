@@ -1,10 +1,11 @@
 <?php
 require_once __DIR__.'/FormatInterface.php';
 require_once __DIR__.'/../config.php';
+require_once __DIR__.'/../resources.php';
 
 class CSVSingle implements FormatInterface {
 
-    public function import(string $filePath, string $lang, PDO $db): array {
+    public function import(string $filePath, string $lang, PDO $db, int $resourceId): array {
 
         $config = loadConfig();
         $baseLang = $config['base_language'] ?? 'en';
@@ -18,6 +19,10 @@ class CSVSingle implements FormatInterface {
 
         if (strlen($delimiter) !== 1) {
             return ['error' => 'invalid delimiter'];
+        }
+
+        if (!resourceExists($db, $resourceId)) {
+            return ['error' => 'invalid resource'];
         }
 
         // Find selected language.
@@ -84,12 +89,13 @@ class CSVSingle implements FormatInterface {
             }
 
             $stFind = $db->prepare(
-                'SELECT id, english FROM strings WHERE skey=?'
+                'SELECT id, english FROM strings
+                WHERE resource_id=? AND skey=?'
             );
 
             $stInsert = $db->prepare(
-                'INSERT INTO strings(skey, english, version)
-                 VALUES(?,?,?)'
+                'INSERT INTO strings(resource_id, skey, english, version)
+                VALUES(?,?,?,?)'
             );
 
             $stUpdate = $db->prepare(
@@ -108,7 +114,11 @@ class CSVSingle implements FormatInterface {
             );
 
             $stFuzzy = $db->prepare(
-                'UPDATE translations SET fuzzy=1 WHERE string_id=?'
+                'UPDATE translations SET fuzzy=1
+                WHERE string_id=?
+                AND language_id != ?
+                AND value IS NOT NULL
+                AND value != ""'
             );
 
             // Import the entire file as one transaction.
@@ -143,7 +153,7 @@ class CSVSingle implements FormatInterface {
                     }
                 }
 
-                $stFind->execute([$key]);
+                $stFind->execute([$resourceId, $key]);
                 $existing = $stFind->fetch(PDO::FETCH_ASSOC);
                 $stFind->closeCursor();
 
@@ -152,6 +162,7 @@ class CSVSingle implements FormatInterface {
                     if (!$existing) {
                         // Create new source string.
                         $stInsert->execute([
+                            $resourceId,
                             $key,
                             $val,
                             $ver ?? '1.0'
@@ -166,7 +177,7 @@ class CSVSingle implements FormatInterface {
                             $stUpdate->execute([$val, $sid]);
 
                             if ($config['auto_fuzzy'] ?? true) {
-                                $stFuzzy->execute([$sid]);
+                                $stFuzzy->execute([$sid, $lid]);
                             }
                         }
 
@@ -219,8 +230,7 @@ class CSVSingle implements FormatInterface {
     }
 
 
-    public function export(string $lang, PDO $db): string {
-
+    public function export(string $lang, PDO $db, ?int $resourceId = null): string {
         $config = loadConfig();
         $baseLang = $config['base_language'] ?? 'en';
         $useVersions = !empty($config['use_versions']);
@@ -262,17 +272,35 @@ class CSVSingle implements FormatInterface {
                 fputcsv($fp, $header, $delimiter, '"', '');
             }
 
-            $st = $db->prepare(
-                'SELECT s.skey, s.english, s.version,
-                        t.value AS translation
-                 FROM strings s
-                 LEFT JOIN translations t
+            $sql = '
+                SELECT
+                    r.code AS resource_code,
+                    s.skey,
+                    s.english,
+                    s.version,
+                    t.value AS translation
+                FROM strings s
+                JOIN resources r ON r.id = s.resource_id
+                LEFT JOIN translations t
                     ON t.string_id = s.id
                     AND t.language_id = ?
-                 ORDER BY s.id'
-            );
+            ';
 
-            $st->execute([$lid]);
+            $params = [$lid];
+
+            if ($resourceId !== null) {
+                if (!resourceExists($db, $resourceId)) {
+                    throw new InvalidArgumentException('Invalid resource');
+                }
+
+                $sql .= ' WHERE s.resource_id = ?';
+                $params[] = $resourceId;
+            }
+
+            $sql .= ' ORDER BY r.id, s.id';
+
+            $st = $db->prepare($sql);
+            $st->execute($params);
 
             while ($row = $st->fetch(PDO::FETCH_ASSOC)) {
 
@@ -287,7 +315,9 @@ class CSVSingle implements FormatInterface {
                     }
                 }
 
-                $line = [$row['skey'], $val];
+                $key = $row['resource_code'] . '.' . $row['skey'];
+
+                $line = [$key, $val];
 
                 if ($useVersions) {
                     $line[] = $row['version'] ?? '1.0';

@@ -1,9 +1,13 @@
 <?php
 require_once __DIR__.'/FormatInterface.php';
+require_once __DIR__.'/../resources.php';
 
 class CSV implements FormatInterface {
 
-    public function import(string $filePath, string $langIgnored, PDO $db): array {
+    public function import(string $filePath, string $lang, PDO $db, int $resourceId): array {
+        if (!resourceExists($db, $resourceId)) {
+            return ['error'=>'invalid resource'];
+        }
         $config = loadConfig();
         $baseLang   = $config['base_language'] ?? 'en';
         $useVersions = !empty($config['use_versions']);
@@ -42,8 +46,14 @@ class CSV implements FormatInterface {
             return ['error'=>"missing '$keyColumn' column"];
         }
 
-        $stInsStr = $db->prepare('INSERT INTO strings(skey, english, version) VALUES(?, ?, ?)');
-        $stGetStr = $db->prepare('SELECT id FROM strings WHERE skey=?');
+        $stInsStr = $db->prepare(
+            'INSERT INTO strings(resource_id,skey,english,version)
+            VALUES(?,?,?,?)'
+        );
+        $stGetStr = $db->prepare(
+            'SELECT id FROM strings
+            WHERE resource_id=? AND skey=?'
+        );
         $stUpdStr = $db->prepare('UPDATE strings SET english=?, version=? WHERE id=?');
         $stUpdStrNoVer = $db->prepare('UPDATE strings SET english=? WHERE id=?');
         $stUpdTr = $db->prepare('INSERT INTO translations(string_id,language_id,value)
@@ -57,7 +67,7 @@ class CSV implements FormatInterface {
             $key = trim($row[$headerMap['key']] ?? '');
             if (!$key) continue;
 
-            $stGetStr->execute([$key]);
+            $stGetStr->execute([$resourceId, $key]);
             $sid = $stGetStr->fetchColumn();
 
             if (!$sid && $baseLangId !== null) {
@@ -66,8 +76,8 @@ class CSV implements FormatInterface {
                     if ($lid == $baseLangId) {
                         $val = trim($row[$colIdx] ?? '');
                         $ver = ($useVersions && $versionCol !== null) ? trim($row[$versionCol] ?? '1.0') : '1.0';
-                        $stInsStr->execute([$key, $val, $ver]);
-                        $stGetStr->execute([$key]);
+                        $stInsStr->execute([$resourceId, $key, $val, $ver]);
+                        $stGetStr->execute([$resourceId, $key]);
                         $sid = $stGetStr->fetchColumn();
                         break;
                     }
@@ -94,7 +104,7 @@ class CSV implements FormatInterface {
         return ['success'=>1];
     }
 
-    public function export(string $langIgnored, PDO $db): string {
+    public function export(string $lang, PDO $db, ?int $resourceId = null): string {
         $config      = loadConfig();
         $baseLang    = $config['base_language'] ?? 'en';
         $useVersions = $config['use_versions'];
@@ -114,13 +124,39 @@ class CSV implements FormatInterface {
 
         fputcsv($fp, $header, $delimiter);
 
-        $rowSql = "SELECT s.skey, s.english, s.version, ";
-        foreach ($langs as $lid => $code) {
-            $rowSql .= "(SELECT t.value FROM translations t WHERE t.string_id=s.id AND t.language_id=$lid) AS `$code`, ";
-        }
-        $rowSql = rtrim($rowSql, ', ') . " FROM strings s";
+        $rowSql = "
+            SELECT
+                r.code || '.' || s.skey AS skey,
+                s.english,
+                s.version
+        ";
 
-        $rows = $db->query($rowSql)->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($langs as $lid => $code) {
+            $val = $code === $baseLang
+                ? $r['english']
+                : ($r['lang_'.$lid] ?? '');
+
+            $line[] = $val;
+        }
+
+        $rowSql .= "
+            FROM strings s
+            JOIN resources r ON r.id=s.resource_id
+        ";
+
+        $params = [];
+
+        if ($resourceId !== null) {
+            $rowSql .= ' WHERE s.resource_id=?';
+            $params[] = $resourceId;
+        }
+
+        $rowSql .= ' ORDER BY r.id, s.id';
+
+        $st = $db->prepare($rowSql);
+        $st->execute($params);
+
+        $rows = $st->fetchAll(PDO::FETCH_ASSOC);
 
         foreach ($rows as $r) {
             $line = [$r['skey']];

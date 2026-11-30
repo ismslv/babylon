@@ -11,7 +11,7 @@ class PO implements FormatInterface {
         ];
     }
 
-    public function import(string $filePath, string $lang, PDO $db): array {
+    public function import(string $filePath, string $lang, PDO $db, int $resourceId): array {
         $config = loadConfig();
         $baseLang = $config['base_language'] ?? 'en';
 
@@ -60,7 +60,7 @@ class PO implements FormatInterface {
         return ['success'=>1];
     }
 
-    public function export(string $lang, PDO $db): string {
+    public function export(string $lang, PDO $db, ?int $resourceId = null): string {
         $config = loadConfig();
         $baseLang = $config['base_language'] ?? 'en';
 

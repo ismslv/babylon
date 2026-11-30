@@ -1,8 +1,12 @@
 <?php
 require_once __DIR__.'/FormatInterface.php';
+require_once __DIR__.'/../resources.php';
 
 class AndroidXML implements FormatInterface {
-    public function import(string $filePath, string $lang, PDO $db): array {
+    public function import(string $filePath, string $lang, PDO $db, int $resourceId): array {
+        if (!resourceExists($db, $resourceId)) {
+            return ['error'=>'invalid resource'];
+        }
         require_once __DIR__.'/../config.php';
         $config = loadConfig();
         $baseLang = $config['base_language'] ?? 'en';
@@ -14,12 +18,24 @@ class AndroidXML implements FormatInterface {
         $st->execute([$lang]);
         $lid = $st->fetchColumn();
         if (!$lid) return ['error'=>'invalid language'];
-
+        
+        $ins = $upd = $selStr = $insTr = null;
         if ($lang === $baseLang) {
-            $ins = $db->prepare('INSERT OR IGNORE INTO strings(skey,english,version) VALUES(?,?,?)');
-            $upd = $db->prepare('UPDATE strings SET english=?,version=? WHERE skey=?');
+            $ins = $db->prepare(
+                'INSERT OR IGNORE INTO
+                strings(resource_id,skey,english,version)
+                VALUES(?,?,?,?)'
+            );
+
+            $upd = $db->prepare(
+                'UPDATE strings SET english=?,version=?
+                WHERE resource_id=? AND skey=?'
+            );
         } else {
-            $selStr = $db->prepare('SELECT id FROM strings WHERE skey=?');
+            $selStr = $db->prepare(
+                'SELECT id FROM strings
+                WHERE resource_id=? AND skey=?'
+            );
             $insTr  = $db->prepare(
                 'INSERT INTO translations(string_id,language_id,value) 
                 VALUES(?,?,?) 
@@ -33,14 +49,15 @@ class AndroidXML implements FormatInterface {
         $handle = function(string $key, string $val, string $ver) use (
             $lang, $baseLang, $db, $lid,
             &$imported, &$skipped,
-            $ins, $upd, $selStr, $insTr
+            $ins, $upd, $selStr, $insTr,
+            $resourceId
         ) {
             if ($lang === $baseLang) {
-                $ins->execute([$key,$val,$ver]);
-                $upd->execute([$val,$ver,$key]);
+                $ins->execute([$resourceId, $key, $val, $ver]);
+                $upd->execute([$val, $ver, $resourceId, $key]);
                 $imported++;
             } else {
-                $selStr->execute([$key]);
+                $selStr->execute([$resourceId, $key]);
                 $sid = $selStr->fetchColumn();
                 if ($sid) {
                     $insTr->execute([$sid,$lid,$val]);
@@ -77,27 +94,93 @@ class AndroidXML implements FormatInterface {
         ];
     }
 
-    public function export(string $lang, PDO $db): string {
+    public function export(string $lang, PDO $db, ?int $resourceId = null): string {
+        $config = loadConfig();
+        $baseLang = $config['base_language'] ?? 'en';
         ob_start();
-        header('Content-Type: application/xml; charset=utf-8');
-
+        
         $lid=$db->prepare('SELECT id FROM languages WHERE code=?');
         $lid->execute([$lang]);
         $lid=$lid->fetchColumn();
 
-        $rows=$db->query("SELECT s.skey, s.english, s.version,
-            (SELECT value FROM translations WHERE string_id=s.id AND language_id=$lid) AS tr
-        FROM strings s")->fetchAll(PDO::FETCH_ASSOC);
+        $sql = '
+            SELECT
+                r.code AS resource_code,
+                s.skey,
+                s.english,
+                s.version,
+                t.value AS tr
+            FROM strings s
+            JOIN resources r ON r.id=s.resource_id
+            LEFT JOIN translations t
+                ON t.string_id=s.id
+                AND t.language_id=?
+        ';
+
+        $params = [$lid];
+
+        if ($resourceId !== null) {
+            $sql .= ' WHERE s.resource_id=?';
+            $params[] = $resourceId;
+        }
+
+        $sql .= ' ORDER BY r.id, s.id';
+
+        $st = $db->prepare($sql);
+        $st->execute($params);
+
+        $rows = $st->fetchAll(PDO::FETCH_ASSOC);
 
         echo "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n";
 
-        $singles = []; $arrays = [];
-        foreach($rows as $r){
-            $val = $r['tr'] ?: $r['english'];
-            if (preg_match('/^(.*)_([0-9]+)$/', $r['skey'], $m)){
-                $arrays[$m[1]][(int)$m[2]] = ['text'=>$val, 'version'=>$r['version']];
+        $singles = [];
+        $arrays = [];
+        $usedNames = [];
+
+        foreach ($rows as $r) {
+            $val = $lang === $baseLang
+                ? $r['english']
+                : (
+                    ($r['tr'] !== null && $r['tr'] !== '')
+                    ? $r['tr']
+                    : $r['english']
+                );
+
+            $key = $r['resource_code'] . '__' . $r['skey'];
+
+            // Generate an Android-compatible identifier.
+            $key = preg_replace('/[^a-z0-9_]/', '_', strtolower($key));
+
+            if (!preg_match('/^[a-z]/', $key)) {
+                $key = 'r_' . $key;
+            }
+
+            if (isset($usedNames[$key])) {
+                throw new RuntimeException(
+                    'Android resource name collision: '.$key
+                );
+            }
+
+            $usedNames[$key] = true;
+
+            if (preg_match('/^(.*)_([0-9]+)$/', $key, $m)) {
+                $arrays[$m[1]][(int)$m[2]] = [
+                    'text'=>$val,
+                    'version'=>$r['version']
+                ];
             } else {
-                $singles[$r['skey']] = ['text'=>$val, 'version'=>$r['version']];
+                $singles[$key] = [
+                    'text'=>$val,
+                    'version'=>$r['version']
+                ];
+            }
+        }
+
+        foreach ($arrays as $key => $items) {
+            if (isset($singles[$key])) {
+                throw new RuntimeException(
+                    'Android resource name collision: '.$key
+                );
             }
         }
 
@@ -114,8 +197,8 @@ class AndroidXML implements FormatInterface {
             echo '  <string-array name="'.htmlspecialchars($k)."\">\n";
             foreach($items as $v){
                 $verAttr = '';
-                if ($config['use_versions'] && !empty($row['version'])) {
-                    $verAttr = 'version="'.htmlspecialchars($row['version']).'"';
+                if ($config['use_versions'] && !empty($v['version'])) {
+                    $verAttr = 'version="'.htmlspecialchars($v['version']).'"';
                 }
                 echo '    <item '.$verAttr.'>'
                     .androidEscape($v['text'])."</item>\n";

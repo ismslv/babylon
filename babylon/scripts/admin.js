@@ -14,14 +14,18 @@ var toolDeleteText = document.getElementById('button_delete');
 var formUser = document.getElementById('form_user');
 var formLang = document.getElementById('form_language');
 var formFormat = document.getElementById('form_format');
+var fileResource = document.getElementById('fileResource');
+var list_resources = document.getElementById('resourcesAdmin');
+var list_dialog_resources = document.getElementById('dialogResourcesAdmin');
 
 var fileInput = document.getElementById('file_import');
 
 var allLangs = [];
 var allUsers = [];
 
-document.addEventListener('DOMContentLoaded', () => {
-  getConfig();
+document.addEventListener('DOMContentLoaded', async () => {
+  deselectAll();
+  await getConfig();
   loadLanguages();
   loadUsers();
   loadFormats();
@@ -35,11 +39,24 @@ document.addEventListener('DOMContentLoaded', () => {
     showEditLang();
   };
 
+  document.getElementById('sidebar_button_resources').onclick = () => {
+    deselectAll();
+    showEditResources();
+  };
+
   document.getElementById('sidebar_button_new_user').onclick = () => {
     activeUser = null;
     deselectAll();
     showEditUser();
   };
+
+  fillResourceParents(
+      document.getElementById('resourceParent')
+  );
+
+  await loadResources();
+  await loadFileResources();
+  await loadDialogResources();
 });
 
 function loadLanguages() {
@@ -75,6 +92,11 @@ function loadLanguages() {
         return `<label><input class="ulang-check" type="checkbox" value="${l.code}"/> ${l.name} (${l.code})</label><br/>`;
       }).join('');
     });
+}
+
+function showEditResources() {
+  list_resources.style.display = 'block';
+  list_dialog_resources.style.display = 'block';
 }
 
 function showEditLang() {
@@ -132,6 +154,7 @@ function showEditFormat() {
   activeLang = null;
   activeUser = null;
   formFormat.style.display = 'block';
+  fileResource.style.display = 'block';
 
   getFormatMenu();
 }
@@ -274,12 +297,9 @@ function button(txt, fn) {
   return b;
 }
 
-function getConfig() {
-    fetch('api.php?action=config')
-        .then(r => r.json()).then(cfg => {
-            config = cfg;
-            setUIfromConfig();
-        });
+async function getConfig() {
+    config = await jget('api.php?action=config')
+    setUIfromConfig();
 }
 
 function setUIfromConfig() {
@@ -289,6 +309,8 @@ function setUIfromConfig() {
     if (config.custom_names) {
         if (config.custom_names.languages)
             document.getElementById('tr_langs').textContent = config.custom_names.languages;
+        if (config.custom_names.resources)
+            document.getElementById('tr_resources').textContent = config.custom_names.resources;
         if (config.custom_names.translators)
             document.getElementById('tr_translators').textContent = config.custom_names.translators;
         if (config.custom_names.greeting)
@@ -379,6 +401,16 @@ function renderFormatMenu(menuCfg) {
         }
         break;
       
+      case 'quick_dialog_update':
+        html += `
+        <button id="quickDialogUpdate" title="Click to update. Shift-click to force update. Right-click to change directory.">quick dialog update</button>
+        <span id="quickDialogStatus"></span>
+        <details id="quickDialogReport" hidden>
+            <summary>Update report</summary>
+            <div id="quickDialogReportContent"></div>
+        </details>
+        `;
+
       default:
         break;
     }
@@ -387,15 +419,15 @@ function renderFormatMenu(menuCfg) {
 }
 
 function downloadZip(fmt) {
-  window.location = `api.php?action=export_zip&format=${fmt}`;
+  window.location = `api.php?action=export_zip&format=${fmt}&resource=${getFileResource()}`;
 }
 
 function downloadByLang(fmt, lang) {
-  window.location = `api.php?action=export&format=${fmt}&lang=${lang}`;
+  window.location = `api.php?action=export&format=${fmt}&lang=${lang}&resource=${getFileResource()}`;
 }
 
 function download(fmt) {
-  window.location = `api.php?action=export&format=${fmt}`;
+  window.location = `api.php?action=export&format=${fmt}&resource=${getFileResource()}`;
 }
 
 function upload(fmt, lang) {
@@ -405,6 +437,18 @@ function upload(fmt, lang) {
     if (lang != null)
       fd.append('lang', lang);
     fd.append('file', fileInput.files[0]);
+    
+    if (format !== 'dialogre') {
+
+        const rid = getFileResource();
+
+        if (!rid) {
+            alert('Select a resource first');
+            return;
+        }
+
+        fd.append('resource', rid);
+    }
 
     fetch('api.php?action=import', {
       method: 'POST',
@@ -412,7 +456,9 @@ function upload(fmt, lang) {
     })
       .then(r => r.json())
       .then(res => {
-        console.log(res);
+        if (activeFormat == "Dialogre") {
+            loadDialogResources();
+        }
         activeFormat = null;
         loadLanguages();
         deselectAll();
@@ -424,9 +470,427 @@ function upload(fmt, lang) {
 function deselectAll() {
   document.querySelectorAll('li.active').forEach(l => l.classList.remove('active'));
   formUser.style.display = 'none';
+  fileResource.style.display = 'none';
   formFormat.style.display = 'none';
   formLang.style.display = 'none';
   toolTitle.style.display = 'none';
   toolSave.style.display = 'none';
   toolDelete.style.display = 'none';
+  list_resources.style.display = 'none';
+  list_dialog_resources.style.display = 'none';
+}
+
+function resourceParents(tree, prefix = '') {
+    const result = [];
+
+    for (const [name, children] of Object.entries(tree || {})) {
+        const path = prefix ? `${prefix}/${name}` : name;
+
+        if (!children || Object.keys(children).length === 0) {
+            result.push(path);
+        } else {
+            result.push(...resourceParents(children, path));
+        }
+    }
+
+    return result;
+}
+
+function fillResourceParents(select, selected = '') {
+    const parents = resourceParents(config.resource_tree);
+
+    select.replaceChildren();
+
+    select.add(new Option('(root)', ''));
+
+    for (const parent of parents) {
+        select.add(new Option(parent, parent));
+    }
+
+    // Preserve parents removed from config.
+    if (selected && !parents.includes(selected)) {
+        select.add(new Option(
+            `${selected} (missing folder)`,
+            selected
+        ));
+    }
+
+    select.value = selected;
+}
+
+async function loadResources() {
+    const resources = await jget(
+        'api.php?action=resources&lang=' +
+        encodeURIComponent(config.base_language)
+    );
+
+    const manualResources = resources.filter(
+        r => r.type === 'manual'
+    );
+
+    const box = document.getElementById('resourcesList');
+    box.replaceChildren();
+
+    for (const r of manualResources) {
+        const row = document.createElement('div');
+        row.className = 'resource-row';
+
+        row.innerHTML = `
+            <span class="resource-code"></span>
+            <input class="resource-name" type="text">
+            <select class="resource-parent"></select>
+            <span class="resource-total"></span>
+            <button class="resource-save">save</button>
+            <button class="resource-delete">delete</button>
+        `;
+
+        const name = row.querySelector('.resource-name');
+        const parent = row.querySelector('.resource-parent');
+        const save = row.querySelector('.resource-save');
+        const del = row.querySelector('.resource-delete');
+
+        row.querySelector('.resource-code').textContent = r.code;
+        row.querySelector('.resource-total').textContent =
+            `${r.total} strings`;
+
+        name.value = r.name;
+
+        fillResourceParents(parent, r.parent);
+
+        save.addEventListener('click', async () => {
+            await editResource(r.id, name.value, parent.value);
+        });
+
+        del.addEventListener('click', async () => {
+            await deleteResource(r);
+        });
+
+        // Protect the single resource.
+        del.disabled = resources.length == 1;
+
+        box.appendChild(row);
+    }
+}
+
+async function resourcePost(action, data) {
+    const response = await fetch(
+        'api.php?action=' + action,
+        {
+            method: 'POST',
+            body: new URLSearchParams(data)
+        }
+    );
+
+    const res = await response.json();
+
+    if (!response.ok || !res.success) {
+        throw new Error(res.error || 'Resource operation failed');
+    }
+
+    return res;
+}
+
+document.getElementById('addResourceForm')
+    .addEventListener('submit', async e => {
+        e.preventDefault();
+
+        const form = e.currentTarget;
+        const data = new FormData(form);
+
+        try {
+            await resourcePost('add_resource', data);
+
+            form.reset();
+            await loadResources();
+            await loadFileResources();
+
+        } catch (err) {
+            alert(err.message);
+        }
+    });
+
+async function editResource(id, name, parent) {
+    try {
+        await resourcePost('resource_edit', {
+            id,
+            name,
+            parent
+        });
+
+        await loadResources();
+        await loadFileResources();
+
+    } catch (err) {
+        alert(err.message);
+    }
+}
+
+async function deleteResource(resource) {
+    if (!confirm(
+        `Delete "${resource.name}"?\n\n` +
+        `All ${resource.total} strings and their translations ` +
+        `will be permanently deleted.`
+    )) {
+        return;
+    }
+
+    try {
+        await resourcePost('resource_delete', {
+            id: resource.id
+        });
+
+        await loadResources();
+        await loadFileResources();
+
+    } catch (err) {
+        alert(err.message);
+    }
+}
+async function jget(url) { return (await fetch(url)).json() }
+async function jpost(url, obj) {
+    return (await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(obj) })).json()
+}
+
+async function loadFileResources() {
+    const rows = await jget(
+        'api.php?action=resources&lang=' +
+        encodeURIComponent(config.base_language)
+    );
+
+    if (!Array.isArray(rows)) {
+        throw new Error(rows.error || 'Cannot load resources');
+    }
+
+    const select = document.getElementById('fileResource');
+    const previous = select.value;
+
+    select.replaceChildren();
+
+    select.add(new Option('Entire project', '0'));
+
+    for (const r of rows.filter(r => r.type === 'manual')) {
+        const label = r.parent
+            ? `${r.parent} / ${r.name}`
+            : r.name;
+
+        select.add(new Option(label, r.id));
+    }
+
+    if ([...select.options].some(o => o.value === previous)) {
+        select.value = previous;
+    }
+}
+
+function getFileResource() {
+    return Number(
+        document.getElementById('fileResource').value
+    );
+}
+
+let dialogResources = [];
+
+async function loadDialogResources() {
+
+    const resources = await jget(
+        'api.php?action=resources&lang=' +
+        encodeURIComponent(config.base_language)
+    );
+
+    dialogResources = resources
+        .filter(r => r.type === 'dialogre')
+        .sort((a, b) =>
+            a.parent.localeCompare(b.parent) ||
+            a.name.localeCompare(b.name)
+        );
+
+    document.getElementById(
+        'dialogResourceCount'
+    ).textContent = dialogResources.length;
+
+    if (document.getElementById(
+        'dialogResourcesAdmin'
+    ).open) {
+        renderDialogResources();
+    }
+}
+
+function renderDialogResources() {
+
+    const box = document.getElementById(
+        'dialogResourcesList'
+    );
+
+    const query = document.getElementById(
+        'dialogResourceSearch'
+    ).value.trim().toLowerCase();
+
+    box.replaceChildren();
+
+    let lastParent = null;
+
+    for (const resource of dialogResources) {
+
+        const searchable = [
+            resource.name,
+            resource.code,
+            resource.parent
+        ].join(' ').toLowerCase();
+
+        if (!searchable.includes(query)) {
+            continue;
+        }
+
+        if (resource.parent !== lastParent) {
+
+            const folder = document.createElement('div');
+
+            folder.className = 'dialog-resource-folder';
+            folder.textContent = resource.parent || '/';
+
+            box.appendChild(folder);
+
+            lastParent = resource.parent;
+        }
+
+        const row = document.createElement('div');
+        row.className = 'dialog-resource-row';
+
+        row.classList.toggle(
+            'dialog-resource-missing',
+            typeof missingDialogCodes !== 'undefined' &&
+            missingDialogCodes.has(resource.code)
+        );
+
+        const info = document.createElement('div');
+
+        const name = document.createElement('div');
+        name.className = 'dialog-resource-name';
+        name.textContent = resource.name;
+
+        const code = document.createElement('small');
+        code.textContent =
+            `${resource.code} · ${resource.total} strings`;
+
+        info.append(name, code);
+
+        const del = document.createElement('button');
+        del.textContent = 'delete';
+
+        del.addEventListener('click', () =>
+            deleteDialogResource(resource)
+        );
+
+        row.append(info, del);
+        box.appendChild(row);
+    }
+}
+
+document.getElementById('dialogResourceSearch')
+    .addEventListener('input', renderDialogResources);
+
+document.getElementById('dialogResourcesAdmin')
+    .addEventListener('toggle', event => {
+
+        if (event.target.open) {
+            renderDialogResources();
+        } else {
+            document.getElementById(
+                'dialogResourcesList'
+            ).replaceChildren();
+        }
+    });
+
+async function deleteDialogResource(resource) {
+
+    if (!confirm(
+        `Delete "${resource.name}"?\n\n` +
+        `All ${resource.total} strings and their ` +
+        `translations will be permanently deleted.`
+    )) {
+        return;
+    }
+
+    try {
+
+        await resourcePost('resource_delete', {
+            id: resource.id
+        });
+
+        await loadDialogResources();
+        await loadResources();
+        await loadFileResources();
+
+    } catch (error) {
+        alert(error.message);
+    }
+}
+
+function renderDialogUpdateReport(stats) {
+    missingDialogCodes = new Set(
+        stats.missing.map(r => r.code)
+    );
+
+    const report = document.getElementById(
+        'quickDialogReport'
+    );
+
+    const content = document.getElementById(
+        'quickDialogReportContent'
+    );
+
+    content.replaceChildren();
+
+    const lines = [
+        ['New dialogues', stats.created],
+        ['Updated dialogues', stats.updated],
+        ['Unchanged dialogues', stats.unchanged],
+        ['Strings added', stats.added],
+        ['Strings modified', stats.modified],
+        ['Strings removed', stats.removed],
+        ['Errors', stats.errors.length],
+        ['Missing files', stats.missing.length]
+    ];
+
+    for (const [label, value] of lines) {
+
+        const row = document.createElement('div');
+        row.className = 'dialog-report-row';
+
+        const title = document.createElement('span');
+        title.textContent = label;
+
+        const number = document.createElement('span');
+        number.textContent = value;
+
+        row.append(title, number);
+        content.appendChild(row);
+    }
+
+    for (const error of stats.errors) {
+
+        const row = document.createElement('div');
+
+        row.className = 'dialog-report-error';
+        row.textContent =
+            `${error.file}: ${error.error}`;
+
+        content.appendChild(row);
+    }
+
+    for (const resource of stats.missing) {
+
+        const row = document.createElement('div');
+        row.className = 'dialog-report-missing';
+
+        row.textContent =
+            `Missing: ${resource.parent}/${resource.code}`;
+
+        content.appendChild(row);
+    }
+
+    report.hidden = false;
+
+    report.open =
+        stats.errors.length > 0 ||
+        stats.missing.length > 0;
 }

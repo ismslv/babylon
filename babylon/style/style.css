@@ -77,7 +77,7 @@ li {
 }
 
 .sidebar {
-    width: 197px;
+    width: 293px;
     border-right: 3px solid #3c3c3c;
     background: #151515;
     display: flex;
@@ -106,7 +106,7 @@ li {
     text-align: right;
     height: 60px;
     position: fixed;
-    left: 200px;
+    left: 297px;
     right: 0;
     z-index: 1000;
 }
@@ -281,7 +281,7 @@ h3 {
     position: fixed;
     left: 0;
     top: 0;
-    width: 200px;
+    width: 296px;
     z-index: 1000;
 }
 
@@ -411,7 +411,8 @@ input[type="search"] {
     height: 28px;
     max-height: 28px;
     min-height: 28px;
-    width: 140px;
+    width: 120px;
+    margin-right: 10px;
 }
 
 dialog {
@@ -498,4 +499,188 @@ dialog > form > div:not(:last-child) {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     margin-bottom: 4px;
+}
+
+#resourcesSidebar[hidden] {
+    display: none;
+}
+
+.resource-folder {
+    margin-bottom: 10px;
+}
+
+.resource-folder > summary {
+    cursor: pointer;
+    user-select: none;
+    position: relative;
+    list-style: none;
+    opacity: 0.7;
+}
+
+.resource-folder[open] > summary {
+    opacity: 0.4;
+}
+
+.resource-folder > summary::after {
+  content: "▼";
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  transform: rotate(-90deg);
+  top: 0.1em;
+  left: 0;
+  position: relative;
+}
+
+.resource-folder[open] > summary::after {
+    transform: rotate(0deg);
+    left: 0.5em;
+    top: 0;
+}
+
+.resource-folder-content {
+    padding-left: 0.4em;
+}
+
+.resource-item {
+    cursor: pointer;
+    position: relative;
+    padding: 0.3em;
+    margin-top: 0.5em;
+    border: 2px solid transparent;
+}
+
+.resource-item.active {
+    border: 2px solid #fff !important;
+}
+
+.resource-name {
+    margin-top: -0.3em;
+    font-size: 0.9em;
+}
+
+.resource-count {
+    position: absolute;
+    right: 0.4em;
+    top: 0.4em;
+    font-size: 0.7em;
+}
+
+.resource-progress {
+    height: 3px;
+    background: #8883;
+}
+
+.resource-progress-fill {
+    height: 100%;
+    background: currentColor;
+    transition: width 0.15s;
+}
+
+#globalSearchDialog {
+    width: min(800px, 90vw);
+}
+
+#globalSearchStatus {
+    margin: 10px 0;
+    opacity: 0.6;
+}
+
+#globalSearchResults {
+    max-height: 60vh;
+    overflow-y: auto;
+    scrollbar-width: none;
+}
+
+.global-search-result {
+    display: block;
+    width: 100%;
+    text-align: left;
+    cursor: pointer;
+    background: transparent;
+    border-top: 2px solid #484848;
+    padding: 10px;
+}
+
+.search-resource,
+.search-key {
+    font-size: 0.8em;
+    opacity: 0.65;
+}
+
+.search-source,
+.search-translation {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.string.search-highlight {
+    outline: 2px solid currentColor;
+}
+
+.sidebar {
+    position: relative;
+}
+
+#glossaryPanel {
+    position: absolute;
+    top: 60px !important;
+    inset: 0;
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+    background: #000;
+    padding: 10px;
+}
+
+#glossaryPanel[hidden] {
+    display: none;
+}
+
+#glossaryList {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: none;
+}
+
+.glossary-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 10px;
+}
+
+.glossary-header > span {
+    color: #fe6f01;
+}
+
+#glossarySearch {
+    margin-bottom: 20px;
+    border: 2px solid #fff;
+    outline: none;
+    color: #fff;
+    background: #000;
+    padding: 0px 5px 5px 5px;
+}
+
+.glossary-category {
+    margin-bottom: 20px;
+}
+
+.glossary-category-name {
+    color: #fe6f01;
+    padding-bottom: 10px;
+}
+
+.glossary-item {
+    margin-bottom: 10px;
+}
+
+.glossary-source {
+    color: #fff8ad;
+}
+
+.glossary-comment {
+    color: #aaaaaa;
 }

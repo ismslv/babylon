@@ -15,8 +15,8 @@ if(isset($_GET['logout'])){ session_destroy(); header('Location: index.php'); ex
   <link rel="icon" type="image/png" href="images/logo.png">
   <title>Babylon • Admin</title>
   <link rel="preload" href="fonts/pixelcode.woff" as="font" type="font/woff" crossOrigin="anonymous">
-  <link rel="stylesheet" href="style/style.css">
-  <link rel="stylesheet" href="style/admin.css">
+  <link rel="stylesheet" href="style/style.css?4">
+  <link rel="stylesheet" href="style/admin.css?1">
 </head>
 <body id="body_admin">
   <div class="logo">
@@ -29,6 +29,9 @@ if(isset($_GET['logout'])){ session_destroy(); header('Location: index.php'); ex
       <h3 id="tr_langs">Languages</h3>
       <ul id="langListSidebar">...</ul>
       <button id="sidebar_button_new_lang">add language</button>
+
+      <h3 id="tr_resources">Languages</h3>
+      <button id="sidebar_button_resources">manage</button>
 
       <h3 id="tr_translators">Translators</h3>
       <ul id="userListSidebar">...</ul>
@@ -72,6 +75,41 @@ if(isset($_GET['logout'])){ session_destroy(); header('Location: index.php'); ex
       <p><input id="lname" name="lname" placeholder="name (optional)"></p>
     </div>
 
+    <div id="resourcesAdmin">
+        <h2>Resources</h2>
+
+        <div id="resourcesList"></div>
+
+        <form id="addResourceForm">
+            <input type="text"
+                  name="code"
+                  placeholder="identifier"
+                  pattern="[a-z0-9_-]+"
+                  required>
+
+            <input type="text"
+                  name="name"
+                  placeholder="display name">
+
+            <select name="parent" id="resourceParent"></select>
+
+            <button type="submit">add resource</button>
+        </form>
+    </div>
+    <details id="dialogResourcesAdmin">
+      <summary>
+          Dialogues (<span id="dialogResourceCount">0</span>)
+      </summary>
+
+      <input type="text"
+            id="dialogResourceSearch"
+            placeholder="Filter dialogues...">
+
+      <div id="dialogResourcesList"></div>
+  </details>
+
+    <select id="fileResource"></select>
+
     <div id="form_format">
       <p><button id="f_import_all">import all</button></p>
       <p><button id="f_export_all">save all</button></p>
@@ -81,7 +119,9 @@ if(isset($_GET['logout'])){ session_destroy(); header('Location: index.php'); ex
     <input id="file_import" type="file">
   </div>
 
-  <script src="scripts/admin.js"></script>
+  <script src="scripts/files.js?1"></script>
+  <script src="scripts/admin.js?1"></script>
+  <script src="scripts/dialogs.js?1"></script>
   <script>const current_user = "<?=htmlspecialchars($_SESSION['user'])?>";</script>
 </body>
 </html>

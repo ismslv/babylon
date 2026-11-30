@@ -189,7 +189,8 @@ async function writeLanguageFile(handle, format, lang) {
     const params = new URLSearchParams({
         action: 'export',
         format: format,
-        lang: lang
+        lang: lang,
+        resource: 0
     });
 
     const response = await fetch(

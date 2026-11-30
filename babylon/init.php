@@ -24,12 +24,24 @@ CREATE TABLE IF NOT EXISTS assignments (
     user_id INTEGER,
     language_id INTEGER
 );
+CREATE TABLE IF NOT EXISTS resources (
+    id INTEGER PRIMARY KEY,
+    code TEXT UNIQUE NOT NULL,
+    name TEXT NOT NULL,
+    parent TEXT NOT NULL DEFAULT '',
+    type TEXT NOT NULL DEFAULT 'manual'
+);
 CREATE TABLE IF NOT EXISTS strings (
     id INTEGER PRIMARY KEY,
-    skey TEXT UNIQUE,
+    resource_id INTEGER NOT NULL,
+    skey TEXT NOT NULL,
     english TEXT,
     version TEXT,
-    comment TEXT NOT NULL DEFAULT ''
+    comment TEXT NOT NULL DEFAULT '',
+    metadata TEXT DEFAULT NULL,
+    sort_order INTEGER DEFAULT NULL,
+    UNIQUE(resource_id, skey),
+    FOREIGN KEY(resource_id) REFERENCES resources(id)
 );
 CREATE TABLE IF NOT EXISTS translations (
     id INTEGER PRIMARY KEY,
@@ -46,26 +58,11 @@ CREATE TABLE IF NOT EXISTS user_presence (
 SQL
 );
 
-// Migration: add string comments to existing databases.
-$columns = $db->query('PRAGMA table_info(strings)')
-              ->fetchAll(PDO::FETCH_ASSOC);
-
-if (!in_array('comment', array_column($columns, 'name'), true)) {
-    try {
-        $db->exec(
-            "ALTER TABLE strings
-             ADD COLUMN comment TEXT NOT NULL DEFAULT ''"
-        );
-    } catch (PDOException $e) {
-        // Another simultaneous request may have added it.
-        $columns = $db->query('PRAGMA table_info(strings)')
-                      ->fetchAll(PDO::FETCH_ASSOC);
-
-        if (!in_array('comment', array_column($columns, 'name'), true)) {
-            throw $e;
-        }
-    }
-}
+$db->exec(
+    "INSERT INTO resources(code, name, parent)
+     SELECT 'main', 'Main', ''
+     WHERE NOT EXISTS (SELECT 1 FROM resources)"
+);
 
 // pre-fill languages if empty
 if (!$db->query('SELECT COUNT(*) FROM languages')->fetchColumn()) {

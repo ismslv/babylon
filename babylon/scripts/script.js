@@ -3,6 +3,23 @@ var users = [];
 
 var config = {};
 
+let activeResource = 0;
+let resources = [];
+
+const resourceStorageKey =
+    'babylon.resource.' + location.pathname;
+
+const folderStorageKey =
+    'babylon.folders.' + location.pathname;
+
+let openResourceFolders = new Set();
+
+try {
+    openResourceFolders = new Set(
+        JSON.parse(localStorage.getItem(folderStorageKey) || '[]')
+    );
+} catch {}
+
 document.getElementById('pwd').onclick = async () => {
     const old = prompt('Current password:'); if (old === null) return;
     const neo = prompt('New password:'); if (neo === null) return;
@@ -30,7 +47,13 @@ async function loadUsers() {
 let activeLang = null;
 
 async function loadLangs() {
-    const langs = await jget('api.php?action=languages');
+    const rid = activeResource;
+
+    const langs = await jget(
+        'api.php?action=languages&resource=0'// + rid
+    );
+
+    if (rid !== activeResource) return;
     const ul = document.getElementById('langListSidebar');
     ul.innerHTML = langs.map(l => {
         const pct = Math.round(l.progress);
@@ -45,37 +68,59 @@ async function loadLangs() {
         </li>`;
     }).join('');
     ul.querySelectorAll('li').forEach(li => {
-        li.onclick = () => {   // highlight active
+        li.onclick = async () => {   // highlight active
             activeLang = li.dataset.code;
-            loadStrings();      // reload central panel
+            await loadResources();
+            await loadStrings();
+            if (!document.getElementById('glossaryPanel').hidden) {
+                await loadGlossary();
+            }
         };
     });
     if (!activeLang && langs.length) {
         if (user && user.langs && user.langs.length) activeLang = user.langs[0];
         else activeLang = langs[0].code;
+        loadResources();
         loadStrings();
     }
 }
 async function loadStrings() {
-    if (!activeLang) return;
-    const resp = await jget('api.php?action=strings&lang=' + encodeURIComponent(activeLang));
+    const lang = activeLang;
+    const rid = activeResource;
+    const resp = await jget(
+        'api.php?action=strings&lang=' +
+        encodeURIComponent(lang) +
+        '&resource=' + rid
+    );
+    // Ignore outdated responses if the user switched
+    // language or resource while loading.
+    if (lang !== activeLang || rid !== activeResource) {
+        return;
+    }
+
     const editOK = resp.editable;
     const isBase = activeLang === config.base_language;
     const commentOK = isBase && resp.can_comment;
-    const rows = resp.rows;
     const box = document.getElementById('stringsList');
     const minVer = parseFloat(document.getElementById('verFilter').value || '1.0');
-
+    const resourceCode = resources.find(
+            r => Number(r.id) === Number(activeResource)
+        )?.code || '';
+    
     allVersions.clear();
-    rowsFiltered = resp.rows.filter(r => {
+    const rows = !config.use_versions ? resp.rows : resp.rows.filter(r => {
         allVersions.add(r.version);
         return parseFloat(r.version) >= minVer;
     });
-    box.innerHTML = rowsFiltered.map(s => `
-    <div class="string">
+    box.innerHTML = rows.map(s => {
+    const pr = getStringPresentation(s);
+    const hint = getStringHint(pr.key, resourceCode);
+    let _key = config.split_keys ? "<div>" + escapeHTML(pr.key).replaceAll(config.split_keys, "</div><div>") + "</div>" : escapeHTML(pr.key);
+    return `
+    <div class="string ${pr.classes.join(' ')}">
         <div class="string_left">
         ${config.use_versions ? `<span class="ver-badge">[${s.version}]</span><br/>` : ''}
-        <div class="string-key" meta-key="${escapeHTML(s.key)}">${config.split_keys ? "<div>" + escapeHTML(s.key).replaceAll(config.split_keys, "</div><div>") + "</div>" : escapeHTML(s.key)}</div>
+        <div class="string-key" meta-key="${s.key}">${_key}</div>
         </div>
         <div class="string_right">
             ${!isBase && s.comment
@@ -95,14 +140,17 @@ async function loadStrings() {
             <textarea class="string-inp"
                 data-lang="${activeLang}"
                 data-id="${s.id}"
+                data-key="${pr.key}"
                 ${editOK ? '' : 'readonly'}
+                placeholder="${escapeHTML(hint)}"
             >${escapeHTML(s.translation || '')}</textarea>
             
             <label class="fuzzyLbl"><input type="checkbox" class="fuzzy-box" data-id="${s.id}"> fz</label>
             ${activeLang == config.base_language && editOK ? '<button onclick="deleteString('+s.id+')">delete</button>' : ''}
         </div>
     </div>
-    `).join('');
+    `
+    }).join('');
     box.querySelectorAll('.string-inp').forEach(inp => {
         if (editOK) {
             inp.addEventListener('input', function () {
@@ -148,8 +196,12 @@ async function loadStrings() {
 
                     if (lang === activeLang && inp.isConnected) {
                         let tr = updateUntranslatedCount();
+
                         updateLanguageCounter(lang, tr);
+                        updateResourceCounter(activeResource, tr);
                     }
+
+                    updateGlossaryTerm(inp.dataset.key, val, lang);
 
                 } catch (err) {
                     alert(err.message);
@@ -274,10 +326,15 @@ async function loadStrings() {
     filterByKey();
     filterByString();
 }
-document.addEventListener('DOMContentLoaded', () => {
-    getConfig();
+document.addEventListener('DOMContentLoaded', async () => {
+    await getConfig();
+    activeResource = Number(
+        localStorage.getItem(resourceStorageKey) || 0
+    );
+    await loadResources();
     loadUsers();
     loadLangs();
+    await loadGlossary();
 });
 
 function updateUntranslatedCount() {
@@ -365,13 +422,10 @@ function escapeHTML(str) {
         .replace(/>/g, '&gt;');
 }
 
-function getConfig() {
-    fetch('api.php?action=config')
-        .then(r => r.json()).then(cfg => {
-            config = cfg;
-            setUIfromConfig();
-            initQuickSave();
-        });
+async function getConfig() {
+    config = await jget('api.php?action=config')
+    setUIfromConfig();
+    initQuickSave();
 }
 
 function setUIfromConfig() {
@@ -385,6 +439,11 @@ function setUIfromConfig() {
             document.getElementById('tr_langs').textContent = config.custom_names.languages;
         if (config.custom_names.translators)
             document.getElementById('tr_translators').textContent = config.custom_names.translators;
+        if (config.custom_names.resources)
+            document.getElementById('tr_resources').textContent = config.custom_names.resources;
+        if (config.custom_names.glossary)
+            document.getElementById('glossaryBtn').textContent = config.custom_names.glossary;
+            document.getElementById('tr_glossary').textContent = config.custom_names.glossary;
         if (config.custom_names.greeting)
             document.getElementById('tr_greeting').textContent = config.custom_names.greeting.replace('username', current_user);
         if (config.custom_names.password)
@@ -403,6 +462,8 @@ function deleteString(sid) {
     })
       .then(r => r.json())
       .then(res => {
+        loadResources();
+        loadLangs();
         loadStrings();
       });
 }
@@ -491,7 +552,8 @@ if (newStringBtn) {
             const res = await jpost('api.php?action=new_string', {
                 key,
                 value,
-                version
+                version,
+                resource: activeResource
             });
 
             if (!res.success) {
@@ -511,6 +573,7 @@ if (newStringBtn) {
                 document.getElementById('verFilter').value = '1.0';
 
                 // Refresh language progress and string list.
+                await loadResources();
                 await loadLangs();
                 await loadStrings();
 
@@ -560,4 +623,760 @@ function loadRules() {
     }
 
     section.hidden = false;
+}
+
+async function loadResources() {
+    const lang = activeLang || config.base_language;
+
+    const rows = await jget(
+        'api.php?action=resources&lang=' +
+        encodeURIComponent(lang)
+    );
+
+    if (!Array.isArray(rows)) {
+        throw new Error(rows.error || 'Cannot load resources');
+    }
+
+    resources = rows;
+
+    // Restore or validate the selected resource.
+    if (!resources.some(r => +r.id === activeResource)) {
+        activeResource = Number(resources[0]?.id || 0);
+    }
+
+    localStorage.setItem(
+        resourceStorageKey,
+        String(activeResource)
+    );
+
+    document.getElementById('resourcesSidebar').hidden =
+        resources.length <= 1;
+
+    renderResourceTree();
+}
+
+function createResourceItem(resource) {
+    const item = document.createElement('div');
+
+    item.className = 'resource-item';
+    item.dataset.id = resource.id;
+
+    item.classList.toggle(
+        'active',
+        +resource.id === activeResource
+    );
+
+    item.innerHTML = `
+        <div class="resource-name"></div>
+        <div class="resource-count"></div>
+        <div class="bar">
+            <div class="fill"></div>
+        </div>
+    `;
+
+    item.querySelector('.resource-name').textContent =
+        resource.name;
+    
+    item.querySelector('.resource-count').textContent =
+        `${resource.done}/${resource.total}`;
+
+    item.querySelector('.fill').style.width =
+        `${resource.progress}%`;
+
+    item.addEventListener('click', () => {
+        selectResource(+resource.id);
+    });
+
+    return item;
+}
+
+function renderResourceTree() {
+    const box = document.getElementById('resourcesList');
+    box.replaceChildren();
+
+    const rendered = new Set();
+
+    function appendResources(container, parent) {
+        for (const r of resources) {
+            if (r.parent !== parent) continue;
+
+            container.appendChild(createResourceItem(r));
+            rendered.add(+r.id);
+        }
+    }
+
+    function renderFolder(name, children, prefix = '') {
+        const path = prefix
+            ? `${prefix}/${name}`
+            : name;
+
+        const folder = document.createElement('details');
+        folder.className = 'resource-folder';
+        folder.dataset.path = path;
+
+        const summary = document.createElement('summary');
+        summary.textContent = name;
+        folder.appendChild(summary);
+
+        const content = document.createElement('div');
+        content.className = 'resource-folder-content';
+        folder.appendChild(content);
+
+        if (children && Object.keys(children).length) {
+            for (const [childName, childTree]
+                 of Object.entries(children)) {
+
+                const child = renderFolder(
+                    childName,
+                    childTree,
+                    path
+                );
+
+                if (child) content.appendChild(child);
+            }
+        } else {
+            appendResources(content, path);
+        }
+
+        // Don't display empty folders.
+        if (!content.children.length) {
+            return null;
+        }
+
+        const selected = resources.find(
+            r => +r.id === activeResource
+        );
+
+        const containsSelected = selected && (
+            selected.parent === path ||
+            selected.parent.startsWith(path + '/')
+        );
+
+        folder.open =
+            openResourceFolders.has(path) ||
+            Boolean(containsSelected);
+
+        folder.addEventListener('toggle', () => {
+            if (folder.open) {
+                openResourceFolders.add(path);
+            } else {
+                openResourceFolders.delete(path);
+            }
+
+            localStorage.setItem(
+                folderStorageKey,
+                JSON.stringify([...openResourceFolders])
+            );
+        });
+
+        return folder;
+    }
+
+    // Render the configured folder hierarchy.
+    for (const [name, children]
+         of Object.entries(getResourceTree())) {
+
+        const folder = renderFolder(name, children);
+
+        if (folder) box.appendChild(folder);
+    }
+
+    // Render root resources and resources whose
+    // configured parent no longer exists.
+    for (const r of resources) {
+        if (!rendered.has(+r.id)) {
+            box.appendChild(createResourceItem(r));
+        }
+    }
+}
+
+async function selectResource(rid) {
+    if (rid === activeResource) return;
+
+    if (!resources.some(r => +r.id === rid)) return;
+
+    activeResource = rid;
+
+    localStorage.setItem(
+        resourceStorageKey,
+        String(rid)
+    );
+
+    document.querySelectorAll('.resource-item')
+        .forEach(item => {
+            item.classList.toggle(
+                'active',
+                +item.dataset.id === rid
+            );
+        });
+
+    unIdx = -1;
+    fuIdx = -1;
+
+    await loadLangs();
+    await loadStrings();
+}
+
+function updateResourceCounter(rid, done) {
+    const resource = resources.find(r => +r.id === rid);
+
+    if (!resource) return;
+
+    resource.done = done;
+
+    resource.progress = resource.total > 0
+        ? 100 * done / resource.total
+        : 0;
+
+    const item = document.querySelector(
+        `.resource-item[data-id="${rid}"]`
+    );
+
+    if (!item) return;
+
+    item.querySelector('.resource-progress-fill')
+        .style.width = `${resource.progress}%`;
+
+    item.title = `${resource.done}/${resource.total}`;
+}
+
+const globalSearchDialog =
+    document.getElementById('globalSearchDialog');
+
+const globalSearchInput =
+    document.getElementById('globalSearchInput');
+
+const globalSearchField =
+    document.getElementById('globalSearchField');
+
+let globalSearchTimer;
+let globalSearchRequest = 0;
+
+document.getElementById('globalSearchBtn')
+    .addEventListener('click', () => {
+        globalSearchDialog.showModal();
+        globalSearchInput.focus();
+        globalSearchInput.select();
+
+        runGlobalSearch();
+    });
+
+document.getElementById('globalSearchClose')
+    .addEventListener('click', () => {
+        globalSearchDialog.close();
+    });
+
+globalSearchInput.addEventListener('input', () => {
+    clearTimeout(globalSearchTimer);
+
+    globalSearchRequest++;
+
+    globalSearchTimer = setTimeout(
+        runGlobalSearch,
+        250
+    );
+});
+
+globalSearchField.addEventListener(
+    'change',
+    runGlobalSearch
+);
+
+globalSearchDialog.addEventListener('close', () => {
+    clearTimeout(globalSearchTimer);
+    globalSearchRequest++;
+});
+
+async function runGlobalSearch() {
+    const q = globalSearchInput.value.trim();
+    const field = globalSearchField.value;
+
+    const request = ++globalSearchRequest;
+
+    const box = document.getElementById(
+        'globalSearchResults'
+    );
+
+    const status = document.getElementById(
+        'globalSearchStatus'
+    );
+
+    box.replaceChildren();
+
+    if (!q) {
+        status.textContent = '';
+        return;
+    }
+
+    status.textContent = 'Searching...';
+
+    try {
+        const params = new URLSearchParams({
+            action: 'search',
+            q,
+            field,
+            lang: activeLang
+        });
+
+        const resp = await jget('api.php?' + params);
+
+        if (request !== globalSearchRequest) return;
+
+        if (resp.error) {
+            throw new Error(resp.error);
+        }
+
+        status.textContent = resp.more
+            ? '100+ results. Refine your search.'
+            : `${resp.rows.length} results`;
+
+        for (const r of resp.rows) {
+            box.appendChild(createSearchResult(r));
+        }
+
+    } catch (err) {
+        if (request !== globalSearchRequest) return;
+
+        status.textContent = err.message;
+    }
+}
+
+function createSearchResult(r) {
+    const item = document.createElement('button');
+
+    item.type = 'button';
+    item.className = 'global-search-result';
+
+    item.innerHTML = `
+        <div class="search-resource"></div>
+        <div class="search-key"></div>
+        <div class="search-source"></div>
+        <div class="search-translation"></div>
+    `;
+
+    item.querySelector('.search-resource').textContent =
+        r.resource_parent
+            ? `${r.resource_parent} / ${r.resource_name}`
+            : r.resource_name;
+
+    item.querySelector('.search-key').textContent =
+        r.key;
+
+    item.querySelector('.search-source').textContent =
+        r.english;
+
+    const translation = item.querySelector(
+        '.search-translation'
+    );
+
+    translation.textContent =
+        r.translation || '(untranslated)';
+
+    translation.hidden =
+        activeLang === config.base_language;
+
+    item.addEventListener('click', () => {
+        openSearchResult(r);
+    });
+
+    return item;
+}
+
+async function openSearchResult(result) {
+    globalSearchDialog.close();
+
+    // Clear local search filters.
+    const keySearch = document.getElementById('keySearch');
+    if (keySearch) keySearch.value = '';
+
+    const stringSearch = document.getElementById('stringSearch');
+    if (stringSearch) stringSearch.value = '';
+
+    const verFilter = document.getElementById('verFilter');
+    if (verFilter) verFilter.selectedIndex = 0;
+
+    const rid = Number(result.resource_id);
+
+    if (rid !== activeResource) {
+        await selectResource(rid);
+    } else {
+        await loadStrings();
+    }
+
+    // Expand the selected resource's ancestors.
+    renderResourceTree();
+
+    const input = document.querySelector(
+        `.string-inp[data-id="${Number(result.id)}"]`
+    );
+
+    if (!input) return;
+
+    const row = input.closest('.string');
+
+    row.scrollIntoView({
+        behavior: 'instant',
+        block: 'center'
+    });
+
+    row.classList.add('search-highlight');
+
+    setTimeout(() => {
+        row.classList.remove('search-highlight');
+    }, 2000);
+}
+
+document.addEventListener('keydown', e => {
+    if (
+        (e.ctrlKey || e.metaKey) &&
+        e.shiftKey &&
+        e.key.toLowerCase() === 'f'
+    ) {
+        e.preventDefault();
+
+        if (!globalSearchDialog.open) {
+            document.getElementById('globalSearchBtn').click();
+        }
+    }
+});
+
+function getStringPresentation(row) {
+
+    const meta = row.metadata;
+
+    const result = {
+        key: row.key,
+        classes: []
+    };
+
+    if (meta?.format !== 'dialogre') {
+        return result;
+    }
+
+    if (meta.type === 'phrase') {
+
+        result.classes.push('dialog-phrase');
+
+        result.key = [
+            row.key,
+            'phrase',
+            meta.speaker || meta.character
+        ].filter(Boolean).join('.');
+
+        if (meta.character === 'narrator') {
+            result.classes.push('dialog-narration');
+        }
+
+    } else if (meta.type === 'option') {
+
+        const type = meta.isPhrase
+            ? 'response'
+            : 'option';
+
+        result.key = row.key + '.' + type;
+
+        result.classes.push('dialog-' + type);
+
+        if (meta.showsExit) {
+            result.classes.push('dialog-exit');
+        }
+
+        if (meta.showsAction) {
+            result.classes.push('dialog-action');
+        }
+    }
+
+    return result;
+}
+
+function getResourceTree() {
+
+    // Copy the configured tree without modifying config.
+    const tree = JSON.parse(
+        JSON.stringify(config.resource_tree || {})
+    );
+
+    for (const resource of resources) {
+
+        if (resource.type !== 'dialogre') continue;
+        if (!resource.parent) continue;
+
+        const parts = resource.parent
+            .split('/')
+            .filter(Boolean);
+
+        let branch = tree;
+
+        for (const part of parts) {
+
+            if (
+                !Object.hasOwn(branch, part) ||
+                Array.isArray(branch[part]) ||
+                !branch[part] ||
+                typeof branch[part] !== 'object'
+            ) {
+                Object.defineProperty(branch, part, {
+                    value: Object.create(null),
+                    enumerable: true,
+                    writable: true,
+                    configurable: true
+                });
+            }
+
+            branch = branch[part];
+        }
+    }
+
+    return tree;
+}
+
+function allResourcePaths(tree, prefix = '') {
+
+    const paths = [];
+
+    for (const [name, children] of Object.entries(tree)) {
+
+        const path = prefix
+            ? prefix + '/' + name
+            : name;
+
+        paths.push(path);
+
+        if (children && typeof children === 'object') {
+            paths.push(
+                ...allResourcePaths(children, path)
+            );
+        }
+    }
+
+    return paths;
+}
+
+function matchesKeyMask(key, mask) {
+
+    const pattern = mask
+        .split('*')
+        .map(part =>
+            part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        )
+        .join('.*');
+
+    return new RegExp('^' + pattern + '$').test(key);
+}
+
+function getStringHint(key, resourceCode) {
+
+    const fullKey = resourceCode + '.' + key;
+
+    for (const [mask, hint] of Object.entries(
+        config.hints || {}
+    )) {
+
+        if (
+            matchesKeyMask(key, mask) ||
+            matchesKeyMask(fullKey, mask)
+        ) {
+            return hint;
+        }
+    }
+
+    return '';
+}
+
+let glossary = [];
+let glossaryRequest = 0;
+
+async function loadGlossary() {
+
+    const request = ++glossaryRequest;
+    const lang = activeLang || config.base_language;
+
+    const result = await jget(
+        'api.php?action=glossary&lang=' +
+        encodeURIComponent(lang)
+    );
+
+    if (request !== glossaryRequest) return;
+
+    if (!Array.isArray(result)) {
+        throw new Error(
+            result.error || 'Cannot load glossary'
+        );
+    }
+
+    glossary = result;
+
+    document.getElementById('glossaryBtn').hidden =
+        glossary.length === 0;
+
+    renderGlossary();
+}
+
+function renderGlossary() {
+
+    const box = document.getElementById('glossaryList');
+
+    const query = document.getElementById(
+        'glossarySearch'
+    ).value.trim().toLowerCase();
+
+    const isBase = activeLang === config.base_language;
+
+    box.replaceChildren();
+
+    for (const group of glossary) {
+
+        const items = group.items.filter(item =>
+
+            [
+                group.name,
+                item.key,
+                item.source,
+                item.translation,
+                item.comment
+            ].join(' ').toLowerCase().includes(query)
+
+        );
+
+        if (!items.length) continue;
+
+        const category = document.createElement('div');
+        category.className = 'glossary-category';
+
+        const title = document.createElement('div');
+        title.className = 'glossary-category-name';
+        title.textContent = group.name;
+
+        category.appendChild(title);
+
+        for (const item of items) {
+
+            const row = document.createElement('div');
+            row.className = 'glossary-item';
+            row.title = item.key;
+
+            const source = document.createElement('div');
+            source.className = 'glossary-source';
+
+            source.textContent = item.missing
+                ? item.key
+                : item.source;
+
+            row.appendChild(source);
+
+            if (!isBase && !item.missing) {
+
+                const translation =
+                    document.createElement('div');
+
+                translation.className =
+                    'glossary-translation';
+
+                translation.textContent =
+                    item.translation || '—';
+
+                translation.classList.toggle(
+                    'untranslated',
+                    !item.translation
+                );
+
+                translation.classList.toggle(
+                    'fuzzy',
+                    Boolean(item.fuzzy)
+                );
+
+                row.appendChild(translation);
+            }
+
+            if (item.comment) {
+
+                const comment =
+                    document.createElement('div');
+
+                comment.className = 'glossary-comment';
+                comment.textContent = item.comment;
+
+                row.appendChild(comment);
+            }
+
+            row.classList.toggle(
+                'glossary-missing',
+                item.missing
+            );
+
+            category.appendChild(row);
+        }
+
+        box.appendChild(category);
+    }
+}
+
+async function toggleGlossary(force) {
+
+    const panel = document.getElementById('glossaryPanel');
+    const button = document.getElementById('glossaryBtn');
+
+    if (button.hidden) return;
+
+    const open = force ?? panel.hidden;
+
+    panel.hidden = !open;
+
+    if (open) {
+
+        try {
+            await loadGlossary();
+        } catch (error) {
+            panel.hidden = true;
+            alert(error.message);
+        }
+    }
+}
+
+document.getElementById('glossaryBtn')
+    .addEventListener('click', () => toggleGlossary());
+
+document.getElementById('glossaryClose')
+    .addEventListener('click', () => toggleGlossary(false));
+
+document.getElementById('glossarySearch')
+    .addEventListener('input', renderGlossary);
+
+document.addEventListener('keydown', event => {
+
+    if (
+        (event.ctrlKey || event.metaKey) &&
+        event.shiftKey &&
+        event.code === 'KeyG'
+    ) {
+        event.preventDefault();
+        toggleGlossary();
+    }
+});
+
+function updateGlossaryTerm(fullKey, value, lang) {
+
+    if (lang !== activeLang) return;
+
+    let changed = false;
+
+    for (const group of glossary) {
+
+        for (const item of group.items) {
+
+            if (item.key !== fullKey) continue;
+
+            item.translation = value;
+
+            if (lang === config.base_language) {
+                item.source = value;
+            }
+
+            changed = true;
+        }
+    }
+
+    if (changed) {
+        renderGlossary();
+    }
 }

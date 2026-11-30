@@ -25,7 +25,7 @@ function is_admin()    { return ($_SESSION['role'] ?? '')==='admin'; }
     <title>Babylon</title>
     <link rel="preload" href="fonts/pixelcode.woff" as="font" type="font/woff" crossOrigin="anonymous">
     <link rel="preload" href="fonts/zpix.woff2" as="font" type="font/woff2" crossOrigin="anonymous">
-    <link rel="stylesheet" href="style/style.css?3">
+    <link rel="stylesheet" href="style/style.css?4">
 </head>
 <body id="body_public">
     <div class="logo">
@@ -37,12 +37,34 @@ function is_admin()    { return ($_SESSION['role'] ?? '')==='admin'; }
         <div class="sidebar_scroll">
             <h3 id="tr_langs">Languages</h3>
             <ul id="langListSidebar">...</ul>
+            <div id="resourcesSidebar" hidden>
+                <h3 id="tr_resources">Resources</h3>
+                <div id="resourcesList"></div>
+            </div>
             <h3 id="tr_translators">Translators</h3>
             <ul id="userListSidebar">...</ul>
+            <button id="glossaryBtn" hidden
+                    title="Glossary (Ctrl+Shift+G)">
+                Glossary
+            </button>
             <div id="rulesSidebar" hidden>
                 <h3>Guidelines</h3>
                 <ul id="rulesListSidebar"></ul>
             </div>
+        </div>
+        <div id="glossaryPanel" hidden>
+
+            <div class="glossary-header">
+                <span id="tr_glossary">Glossary</span>
+                <button id="glossaryClose">×</button>
+            </div>
+
+            <input type="text"
+                id="glossarySearch"
+                placeholder="Find term...">
+
+            <div id="glossaryList"></div>
+
         </div>
     </div>
 
@@ -65,12 +87,11 @@ function is_admin()    { return ($_SESSION['role'] ?? '')==='admin'; }
                 placeholder="by key"
                 autocomplete="off"
                 oninput="filterByKey()">
-        </div>
-        <div class="float_tool">
             <input type="search" id="stringSearch"
                 placeholder="by content"
                 autocomplete="off"
                 oninput="filterByString()">
+            <button id="globalSearchBtn">global search</button>
         </div>
         <?php if (is_admin()): ?>
         <div class="float_tool">
@@ -144,8 +165,32 @@ function is_admin()    { return ($_SESSION['role'] ?? '')==='admin'; }
     </dialog>
     <?php endif; ?>
 
-    <script src="scripts/script.js?4"></script>
-    <script src="scripts/files.js?1"></script>
+    <dialog id="globalSearchDialog">
+
+        <div class="global-search-header">
+            <input type="search"
+                id="globalSearchInput"
+                placeholder="Search all resources..."
+                autocomplete="off">
+
+            <select id="globalSearchField">
+                <option value="all">All fields</option>
+                <option value="key">Keys</option>
+                <option value="source">Original strings</option>
+                <option value="translation">Translations</option>
+            </select>
+
+            <button id="globalSearchClose">close</button>
+        </div>
+
+        <div id="globalSearchStatus"></div>
+
+        <div id="globalSearchResults"></div>
+
+    </dialog>
+
+    <script src="scripts/script.js?5"></script>
+    <script src="scripts/files.js?2"></script>
     <script>const current_user = "<?=htmlspecialchars($_SESSION['user'])?>";</script>
 </body>
 </html>

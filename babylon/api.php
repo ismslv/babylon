@@ -34,6 +34,8 @@ $db->prepare('INSERT INTO user_presence(user_id,last_seen) VALUES(?,?)
               ON CONFLICT(user_id) DO UPDATE SET last_seen=?')
    ->execute([$uid, time(), time()]);
 
+require_once __DIR__.'/resources.php';
+
 // load formats
 $formats = [];
 foreach (glob(__DIR__.'/formats/*.php') as $file) {
@@ -76,6 +78,10 @@ $adminActions = [
     'export_zip',
 
     'save_comment',
+
+    'add_resource',
+    'resource_edit',
+    'resource_delete',
 ];
 
 if (in_array($act, $adminActions, true) && $role !== 'admin') {
@@ -104,6 +110,10 @@ $postActions = [
     'change_password',
 
     'save_comment',
+
+    'add_resource',
+    'resource_edit',
+    'resource_delete',
 ];
 
 if (
@@ -115,6 +125,19 @@ if (
     echo json_encode(['error' => 'POST required']);
     exit;
 }
+
+$db->sqliteCreateFunction(
+    'unicode_contains',
+    function ($text, $query) {
+        return mb_stripos(
+            (string)$text,
+            (string)$query,
+            0,
+            'UTF-8'
+        ) !== false ? 1 : 0;
+    },
+    2
+);
 
 switch ($act) {
 case 'users':
@@ -138,22 +161,60 @@ case 'users':
     break;
 
 case 'languages':
-    $total = max(1, (int)$db->query('SELECT COUNT(*) FROM strings')->fetchColumn());
-    $rows = $db->query('SELECT id,code,name FROM languages')->fetchAll(PDO::FETCH_ASSOC);
+    $st = $db->prepare(
+        'SELECT COUNT(*) FROM strings'
+    );
+    $st->execute();
+    $total = (int)$st->fetchColumn();
+
+    $rows = $db->query(
+        'SELECT id,code,name FROM languages'
+    )->fetchAll(PDO::FETCH_ASSOC);
+
+    $stBase = $db->prepare(
+        'SELECT COUNT(*) FROM strings
+         WHERE english != ""'
+    );
+
+    $stTranslation = $db->prepare(
+        'SELECT COUNT(*) FROM translations t
+         JOIN strings s ON s.id=t.string_id
+         WHERE t.language_id=?
+         AND t.value != ""'
+    );
+
     foreach ($rows as &$l) {
-        if ($l['code'] == $config['base_language']) {
-            $done = $db->query("SELECT COUNT(*) FROM strings WHERE english !=''")->fetchColumn();
+        if ($l['code'] === $config['base_language']) {
+            $stBase->execute();
+            $done = (int)$stBase->fetchColumn();
         } else {
-            $done = $db->query("SELECT COUNT(*) FROM translations WHERE language_id={$l['id']} AND value !=''")->fetchColumn();
+            $stTranslation->execute([
+                $l['id']
+            ]);
+            $done = (int)$stTranslation->fetchColumn();
         }
+
         $l['done'] = $done;
         $l['total'] = $total;
-        $l['progress'] = 100.0 * $done / $total;
+        $l['progress'] = $total > 0
+            ? 100.0 * $done / $total
+            : 0;
     }
+    unset($l);
+
     echo json_encode($rows);
     break;
 
 case 'strings':
+    $rid = (int)(
+        $_GET['resource'] ?? defaultResourceId($db)
+    );
+
+    if (!resourceExists($db, $rid)) {
+        echo json_encode(['error'=>'invalid resource']);
+        break;
+    }
+
     $code = strtolower($_GET['lang'] ?? '');
     $st = $db->prepare('SELECT id FROM languages WHERE code=?');
     $st->execute([$code]);
@@ -161,7 +222,7 @@ case 'strings':
     if (!$lid) { echo json_encode(['error'=>'invalid lang']); break; }
 
     $editable = in_array($code, langsOf($db, $uid));
-    if ($code == $config['base_language']) {
+    if ($code === $config['base_language']) {
         $st = $db->prepare(
             'SELECT
                 s.id,
@@ -169,6 +230,7 @@ case 'strings':
                 "" english,
                 s.version,
                 s.comment,
+                s.metadata,
                 s.english translation,
 
                 CASE
@@ -180,28 +242,120 @@ case 'strings':
 
             FROM strings s
             LEFT JOIN translations t
-                ON t.string_id = s.id
+                ON t.string_id=s.id
                 AND t.language_id != ?
                 AND t.value IS NOT NULL
                 AND t.value != ""
 
+            WHERE s.resource_id=?
             GROUP BY s.id
-            ORDER BY s.id'
+            ORDER BY COALESCE(s.sort_order, s.id), s.id'
         );
 
-        $st->execute([$lid]);
-        $rows = $st->fetchAll(PDO::FETCH_ASSOC);
+        $st->execute([$lid, $rid]);
 
     } else {
-        $rows = $db->query(
-            "SELECT s.id, s.skey `key`, s.english, s.version,
-                    s.comment,
-                    t.value translation, IFNULL(t.fuzzy,0) fuzzy
+        $st = $db->prepare(
+            'SELECT
+                s.id,
+                s.skey `key`,
+                s.english,
+                s.version,
+                s.comment,
+                s.metadata,
+                t.value translation,
+                IFNULL(t.fuzzy,0) fuzzy
+
             FROM strings s
             LEFT JOIN translations t
-                ON s.id=t.string_id AND t.language_id=$lid"
-        )->fetchAll(PDO::FETCH_ASSOC);
+                ON s.id=t.string_id
+                AND t.language_id=?
+
+            WHERE s.resource_id=?
+            ORDER BY COALESCE(s.sort_order, s.id), s.id'
+        );
+
+        $st->execute([$lid, $rid]);
     }
+
+    $rows = $st->fetchAll(PDO::FETCH_ASSOC);
+
+    $entityResource =
+    $config['config_dialogre']['entity_resource'] ?? 'entity';
+
+    $speakers = [];
+
+    foreach ($rows as &$row) {
+
+        $row['metadata'] = json_decode(
+            $row['metadata'] ?? '',
+            true
+        );
+
+        $meta = $row['metadata'];
+
+        if (($meta['format'] ?? '') !== 'dialogre') {
+            continue;
+        }
+
+        $character = $meta['character'] ?? '';
+
+        if ($character !== '') {
+            $speakers[$character] = $character;
+        }
+    }
+
+    unset($row);
+
+    if ($speakers) {
+
+        $st = $db->prepare(
+            'SELECT
+                s.skey,
+                s.english,
+                t.value AS translation
+            FROM strings s
+            JOIN resources r ON r.id=s.resource_id
+            LEFT JOIN translations t
+                ON t.string_id=s.id
+                AND t.language_id=?
+            WHERE r.code=?'
+        );
+
+        $st->execute([$lid, $entityResource]);
+
+        foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $name) {
+
+            if (!str_ends_with($name['skey'], '.name')) {
+                continue;
+            }
+
+            $character = substr($name['skey'], 0, -5);
+
+            if (!isset($speakers[$character])) {
+                continue;
+            }
+
+            $value = $code === $config['base_language']
+                ? $name['english']
+                : ($name['translation'] ?: $name['english']);
+
+            $speakers[$character] = $value ?: $character;
+        }
+    }
+
+    foreach ($rows as &$row) {
+
+        $character = $row['metadata']['character'] ?? '';
+
+        if ($character !== '') {
+            $row['metadata']['speaker'] =
+                $speakers[$character] ?? $character;
+        }
+    }
+
+    unset($row);
+
     echo json_encode([
         'editable' => $editable,
         'can_comment' => $role === 'admin',
@@ -324,35 +478,116 @@ case 'mark_fuzzy':
     echo json_encode(['success'=>1]); break;
 
 case 'import':
-    $fmt = strtolower($_POST['format']);
+    $fmt = strtolower($_POST['format'] ?? '');
     $lang = strtolower($_POST['lang'] ?? '');
-    if (!isset($formats[$fmt])) {
-        echo json_encode(['error'=>'format']);
+
+    if (($_FILES['file']['error'] ?? UPLOAD_ERR_NO_FILE)
+        !== UPLOAD_ERR_OK) {
+
+        echo json_encode(['error'=>'file upload failed']);
         break;
     }
-    $res = $formats[$fmt]->import($_FILES['file']['tmp_name'],$lang,$db);
+
+    if ($formats[$fmt] instanceof Dialogre) {
+
+        $result = $formats[$fmt]->importAuto(
+            $_FILES['file']['tmp_name'],
+            $_FILES['file']['name'],
+            $lang,
+            $db,
+            $_POST['directory'] ?? null
+        );
+
+        echo json_encode($result);
+        break;
+    }
+
+    $rid = (int)(
+        $_POST['resource'] ?? defaultResourceId($db)
+    );
+
+    if (!isset($formats[$fmt])) {
+        echo json_encode(['error'=>'invalid format']);
+        break;
+    }
+
+    if (!resourceExists($db, $rid)) {
+        echo json_encode(['error'=>'invalid resource']);
+        break;
+    }
+
+    $res = $formats[$fmt]->import(
+        $_FILES['file']['tmp_name'],
+        $lang,
+        $db,
+        $rid
+    );
+
     echo json_encode($res);
     break;
 
 case 'export':
-    $fmt  = strtolower($_GET['format'] ?? '');
+    $fmt = strtolower($_GET['format'] ?? '');
     $lang = strtolower($_GET['lang'] ?? '');
-    if (!isset($formats[$fmt])) {
-        echo json_encode(['error'=>'invalid format']); exit;
+
+    $rid = isset($_GET['resource'])
+        ? (int)$_GET['resource']
+        : null;
+
+    if ($rid === 0) {
+        $rid = null;
     }
 
-    if ($lang != '') {
-        $st = $db->prepare('SELECT id FROM languages WHERE code=?');
+    if (!isset($formats[$fmt])) {
+        echo json_encode(['error'=>'invalid format']);
+        exit;
+    }
+
+    if ($rid !== null && !resourceExists($db, $rid)) {
+        echo json_encode(['error'=>'invalid resource']);
+        exit;
+    }
+
+    if ($lang !== '') {
+        $st = $db->prepare(
+            'SELECT id FROM languages WHERE code=?'
+        );
         $st->execute([$lang]);
-        $lid = $st->fetchColumn();
-        if (!$lid) {
-            echo json_encode(['error'=>'invalid language']); exit;
+
+        if (!$st->fetchColumn()) {
+            echo json_encode(['error'=>'invalid language']);
+            exit;
         }
     }
 
+    $filename = $lang;
+
+    if ($rid !== null) {
+        $st = $db->prepare(
+            'SELECT code FROM resources WHERE id=?'
+        );
+        $st->execute([$rid]);
+
+        $filename = $st->fetchColumn() . '.' . $lang;
+    }
+
+    try {
+        $content = $formats[$fmt]->export($lang, $db, $rid);
+    } catch (Throwable $e) {
+        error_log($e->getMessage());
+        http_response_code(500);
+        header('Content-Type: application/json');
+
+        echo json_encode(['error'=>'export failed']);
+        exit;
+    }
+
+    $filename .= '.' . $formats[$fmt]::fileExtension();
+
     header('Content-Type: '.$formats[$fmt]::mimeType());
-    header('Content-Disposition: attachment; filename="'.$lang.'.'.$formats[$fmt]::fileExtension().'"');
-    echo $formats[$fmt]->export($lang, $db);
+    header('Content-Disposition: attachment; filename="'.$filename.'"');
+
+    echo $content;
     exit;
 
 case 'export_zip':
@@ -366,6 +601,19 @@ case 'export_zip':
     $date = date('Ymd');
     $zipName = "{$project}_{$date}.zip";
 
+    $rid = isset($_GET['resource'])
+        ? (int)$_GET['resource']
+        : null;
+
+    if ($rid === 0) {
+        $rid = null;
+    }
+
+    if ($rid !== null && !resourceExists($db, $rid)) {
+        echo json_encode(['error'=>'invalid resource']);
+        exit;
+    }
+
     $tmpZip = tempnam(sys_get_temp_dir(), 'babylon_zip');
     $zip = new ZipArchive();
     if ($zip->open($tmpZip, ZipArchive::OVERWRITE)!==TRUE) {
@@ -376,7 +624,7 @@ case 'export_zip':
     $langs = $db->query('SELECT code FROM languages')->fetchAll(PDO::FETCH_COLUMN);
 
     foreach ($langs as $lang) {
-        $content = $formats[$fmt]->export($lang, $db);
+        $content = $formats[$fmt]->export($lang, $db, $rid);
         $ext = $formats[$fmt]::fileExtension();
         $zip->addFromString("{$lang}.{$ext}", $content);
     }
@@ -570,6 +818,15 @@ case 'format_menu':
 case 'new_string':
     $in = json_decode(file_get_contents('php://input'), true);
 
+    $rid = (int)(
+        $in['resource'] ?? defaultResourceId($db)
+    );
+
+    if (!resourceExists($db, $rid)) {
+        echo json_encode(['error'=>'invalid resource']);
+        break;
+    }
+
     $key = trim($in['key'] ?? '');
     $val = $in['value'] ?? '';
     $ver = !empty($config['use_versions'])
@@ -587,12 +844,12 @@ case 'new_string':
     }
 
     $st = $db->prepare(
-        'INSERT INTO strings(skey, english, version)
-         VALUES(?, ?, ?)
-         ON CONFLICT(skey) DO NOTHING'
+        'INSERT INTO strings(resource_id,skey,english,version)
+        VALUES(?,?,?,?)
+        ON CONFLICT(resource_id,skey) DO NOTHING'
     );
 
-    $st->execute([$key, $val, $ver]);
+    $st->execute([$rid, $key, $val, $version]);
 
     if (!$st->rowCount()) {
         echo json_encode(['error' => 'key already exists']);
@@ -655,6 +912,387 @@ case 'save_comment':
     )->execute([$comment, $sid]);
 
     echo json_encode(['success' => true]);
+    break;
+
+case 'resources':
+    $code = strtolower(
+        $_GET['lang'] ?? $config['base_language']
+    );
+
+    $st = $db->prepare('SELECT id FROM languages WHERE code=?');
+    $st->execute([$code]);
+    $lid = $st->fetchColumn();
+
+    if (!$lid) {
+        echo json_encode(['error'=>'invalid lang']);
+        break;
+    }
+
+    if ($code === $config['base_language']) {
+        $st = $db->query(
+            'SELECT r.*,
+                COUNT(s.id) total,
+                SUM(CASE WHEN s.english != ""
+                    THEN 1 ELSE 0 END) done
+             FROM resources r
+             LEFT JOIN strings s ON s.resource_id=r.id
+             GROUP BY r.id
+             ORDER BY r.name'
+        );
+    } else {
+        $st = $db->prepare(
+            'SELECT r.*,
+                COUNT(s.id) total,
+                SUM(CASE WHEN t.value != ""
+                    THEN 1 ELSE 0 END) done
+             FROM resources r
+             LEFT JOIN strings s ON s.resource_id=r.id
+             LEFT JOIN translations t
+                ON t.string_id=s.id AND t.language_id=?
+             GROUP BY r.id
+             ORDER BY r.name'
+        );
+        $st->execute([$lid]);
+    }
+
+    $rows = $st->fetchAll(PDO::FETCH_ASSOC);
+
+    foreach ($rows as &$r) {
+        $r['total'] = (int)$r['total'];
+        $r['done'] = (int)$r['done'];
+        $r['progress'] = $r['total'] > 0
+            ? 100.0 * $r['done'] / $r['total']
+            : 0;
+    }
+    unset($r);
+
+    echo json_encode($rows);
+    break;
+
+case 'add_resource':
+    $code = strtolower(trim($_POST['code'] ?? ''));
+    $name = trim($_POST['name'] ?? '');
+    $parent = trim($_POST['parent'] ?? '');
+
+    if (!validResourceCode($code)) {
+        echo json_encode([
+            'error'=>'invalid resource identifier'
+        ]);
+        break;
+    }
+
+    if ($name === '') {
+        $name = $code;
+    }
+
+    if (!validResourceParent($parent, $config)) {
+        echo json_encode(['error'=>'invalid parent']);
+        break;
+    }
+
+    $st = $db->prepare(
+        'INSERT INTO resources(code,name,parent)
+         VALUES(?,?,?)
+         ON CONFLICT(code) DO NOTHING'
+    );
+
+    $st->execute([$code, $name, $parent]);
+
+    if (!$st->rowCount()) {
+        echo json_encode([
+            'error'=>'resource identifier already exists'
+        ]);
+        break;
+    }
+
+    echo json_encode([
+        'success'=>true,
+        'id'=>(int)$db->lastInsertId()
+    ]);
+    break;
+
+case 'resource_edit':
+    $rid = (int)($_POST['id'] ?? 0);
+    $name = trim($_POST['name'] ?? '');
+    $parent = trim($_POST['parent'] ?? '');
+
+    if (!resourceExists($db, $rid)) {
+        echo json_encode(['error'=>'invalid resource']);
+        break;
+    }
+
+    if ($name === '') {
+        echo json_encode(['error'=>'missing name']);
+        break;
+    }
+
+    if (!validResourceParent($parent, $config)) {
+        echo json_encode(['error'=>'invalid parent']);
+        break;
+    }
+
+    $st = $db->prepare(
+        'SELECT type FROM resources WHERE id=?'
+    );
+
+    $st->execute([$rid]);
+
+    if ($st->fetchColumn() === 'dialogre') {
+        echo json_encode([
+            'error' => 'Dialogue resources are managed automatically'
+        ]);
+        break;
+    }
+
+    $db->prepare(
+        'UPDATE resources SET name=?,parent=? WHERE id=?'
+    )->execute([$name, $parent, $rid]);
+
+    echo json_encode(['success'=>true]);
+    break;
+
+case 'resource_delete':
+    $rid = (int)($_POST['id'] ?? 0);
+
+    if (!resourceExists($db, $rid)) {
+        echo json_encode(['error'=>'invalid resource']);
+        break;
+    }
+
+    try {
+        $db->beginTransaction();
+
+        $count = (int)$db->query(
+            'SELECT COUNT(*) FROM resources'
+        )->fetchColumn();
+
+        if ($count <= 1) {
+            $db->rollBack();
+
+            echo json_encode([
+                'error'=>'cannot delete the last resource'
+            ]);
+
+            break;
+        }
+
+        $db->prepare(
+            'DELETE FROM translations
+             WHERE string_id IN (
+                 SELECT id FROM strings WHERE resource_id=?
+             )'
+        )->execute([$rid]);
+
+        $db->prepare(
+            'DELETE FROM strings WHERE resource_id=?'
+        )->execute([$rid]);
+
+        $db->prepare(
+            'DELETE FROM resources WHERE id=?'
+        )->execute([$rid]);
+
+        $db->commit();
+
+        echo json_encode(['success'=>true]);
+
+    } catch (Throwable $e) {
+        if ($db->inTransaction()) {
+            $db->rollBack();
+        }
+
+        error_log($e->getMessage());
+
+        echo json_encode([
+            'error'=>'cannot delete resource'
+        ]);
+    }
+
+    break;
+
+case 'search':
+    $q = trim($_GET['q'] ?? '');
+    $code = strtolower(
+        $_GET['lang'] ?? $config['base_language']
+    );
+    $field = $_GET['field'] ?? 'all';
+
+    if ($q === '') {
+        echo json_encode([
+            'rows' => [],
+            'more' => false
+        ]);
+        break;
+    }
+
+    $st = $db->prepare(
+        'SELECT id FROM languages WHERE code=?'
+    );
+    $st->execute([$code]);
+    $lid = $st->fetchColumn();
+
+    if (!$lid) {
+        echo json_encode(['error'=>'invalid language']);
+        break;
+    }
+
+    $isBase = $code === $config['base_language'];
+
+    $keyExpr = "(r.code || '.' || s.skey)";
+    $trExpr = $isBase ? 's.english' : 't.value';
+
+    $fields = match ($field) {
+        'key' => [$keyExpr],
+        'source' => ['s.english'],
+        'translation' => [$trExpr],
+        default => [$keyExpr, 's.english', $trExpr]
+    };
+
+    $conditions = [];
+
+    foreach ($fields as $expr) {
+        $conditions[] = "unicode_contains($expr, ?) = 1";
+    }
+
+    $sql = "
+        SELECT
+            s.id,
+            s.resource_id,
+            r.name AS resource_name,
+            r.parent AS resource_parent,
+            $keyExpr AS key,
+            s.english,
+            $trExpr AS translation
+
+        FROM strings s
+
+        JOIN resources r
+            ON r.id=s.resource_id
+
+        LEFT JOIN translations t
+            ON t.string_id=s.id
+            AND t.language_id=?
+
+        WHERE (" . implode(' OR ', $conditions) . ")
+
+        ORDER BY r.name, s.id
+        LIMIT 101
+    ";
+
+    $params = array_merge(
+        [$lid],
+        array_fill(0, count($fields), $q)
+    );
+
+    $st = $db->prepare($sql);
+    $st->execute($params);
+
+    $rows = $st->fetchAll(PDO::FETCH_ASSOC);
+
+    $more = count($rows) > 100;
+
+    if ($more) {
+        array_pop($rows);
+    }
+
+    echo json_encode([
+        'rows' => $rows,
+        'more' => $more
+    ]);
+
+    break;
+
+case 'glossary':
+
+    $lang = $_GET['lang'] ?? $config['base_language'];
+    $isBase = $lang === $config['base_language'];
+
+    $st = $db->prepare(
+        'SELECT id FROM languages WHERE code=?'
+    );
+
+    $st->execute([$lang]);
+    $lid = $st->fetchColumn();
+
+    if (!$lid) {
+        echo json_encode(['error' => 'Invalid language']);
+        break;
+    }
+
+    $glossary = $config['glossary'] ?? [];
+    $keys = [];
+
+    foreach ($glossary as $entries) {
+        foreach ($entries as $key => $comment) {
+            $keys[] = $key;
+        }
+    }
+
+    $keys = array_values(array_unique($keys));
+
+    if (!$keys) {
+        echo json_encode([]);
+        break;
+    }
+
+    $placeholders = implode(
+        ',',
+        array_fill(0, count($keys), '?')
+    );
+
+    $st = $db->prepare(
+        "SELECT
+            r.code || '.' || s.skey AS full_key,
+            s.english,
+            t.value AS translation,
+            IFNULL(t.fuzzy, 0) AS fuzzy
+         FROM strings s
+         JOIN resources r ON r.id=s.resource_id
+         LEFT JOIN translations t
+            ON t.string_id=s.id
+            AND t.language_id=?
+         WHERE (r.code || '.' || s.skey)
+            IN ($placeholders)"
+    );
+
+    $st->execute(array_merge([$lid], $keys));
+
+    $dictionary = [];
+
+    foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        $dictionary[$row['full_key']] = $row;
+    }
+
+    $result = [];
+
+    foreach ($glossary as $category => $entries) {
+
+        $items = [];
+
+        foreach ($entries as $key => $comment) {
+
+            $row = $dictionary[$key] ?? null;
+
+            $items[] = [
+                'key' => $key,
+                'source' => $row['english'] ?? '',
+                'translation' => $isBase
+                    ? $row['english'] ?? ''
+                    : $row['translation'] ?? '',
+                'comment' => $comment,
+                'fuzzy' => $isBase
+                    ? 0
+                    : (int)($row['fuzzy'] ?? 0),
+                'missing' => $row === null
+            ];
+        }
+
+        $result[] = [
+            'name' => $category,
+            'items' => $items
+        ];
+    }
+
+    echo json_encode($result);
     break;
 
 default:
