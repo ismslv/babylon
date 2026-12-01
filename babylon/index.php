@@ -189,7 +189,7 @@ function is_admin()    { return ($_SESSION['role'] ?? '')==='admin'; }
 
     </dialog>
 
-    <script src="scripts/script.js?5"></script>
+    <script src="scripts/script.js?7"></script>
     <script src="scripts/files.js?2"></script>
     <script>const current_user = "<?=htmlspecialchars($_SESSION['user'])?>";</script>
 </body>

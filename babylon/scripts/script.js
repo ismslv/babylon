@@ -448,8 +448,10 @@ function setUIfromConfig() {
             document.getElementById('tr_greeting').textContent = config.custom_names.greeting.replace('username', current_user);
         if (config.custom_names.password)
             document.getElementById('pwd').textContent = config.custom_names.password;
-        if (config.custom_names.admin)
-            document.getElementById('tr_admin').textContent = config.custom_names.admin;
+        if (config.custom_names.admin) {
+            if (document.getElementById('tr_admin') != null)
+                document.getElementById('tr_admin').textContent = config.custom_names.admin;
+        }
         if (config.custom_names.exit)
             document.getElementById('tr_exit').textContent = config.custom_names.exit;
     }
@@ -834,7 +836,7 @@ function updateResourceCounter(rid, done) {
 
     if (!item) return;
 
-    item.querySelector('.resource-progress-fill')
+    item.querySelector('.fill')
         .style.width = `${resource.progress}%`;
 
     item.title = `${resource.done}/${resource.total}`;
